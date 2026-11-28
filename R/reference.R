@@ -47,9 +47,12 @@ ref_group_system <- function(X, Y, B, S, ZS, Omega, s2) {
 # `variant` re-introduces the errors of the published supplement / original code
 # so that the tests can show the Geweke test detects them (negative controls):
 # "supp_b" draws b_j from equation (S1.2) and "folded_chi" draws the probit
-# latent variables from a folded instead of a truncated normal.
+# latent variables from a folded instead of a truncated normal. `collapse` is
+# the bit mask of mvbash_run_cpp() (1 = s2, 2 = probit and pi_omega with the
+# variables that do not enter the likelihood integrated out).
 ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "conditional"),
-                      max_block = 400L, variant = c("exact", "supp_b", "folded_chi")) {
+                      max_block = 400L, variant = c("exact", "supp_b", "folded_chi"),
+                      collapse = 0L) {
   sampler <- match.arg(sampler)
   variant <- match.arg(variant)
   Sig <- st$Sigma
@@ -167,9 +170,33 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
     }
   }
 
-  # s2 (section 4.5).
-  s2 <- 1 / stats::rgamma(1, pr$s2[1] + 0.5 * p * q,
-                          rate = pr$s2[2] + 0.5 * sum((b %*% Om) * b))
+  Z <- omega * (alpha[group0 + 1L] * gamma)
+  if (bitwAnd(collapse, 1L)) {
+    # (s2, b_inactive) as one block (section 4.5b).
+    nact <- sum(Z != 0)
+    quad <- 0
+    for (j in seq_len(p)) {
+      M <- which(Z[j, ] != 0)
+      if (length(M)) quad <- quad + sum(b[j, M] * solve(Sig[M, M, drop = FALSE], b[j, M]))
+    }
+    s2 <- 1 / stats::rgamma(1, pr$s2[1] + 0.5 * nact, rate = pr$s2[2] + 0.5 * quad)
+    for (j in seq_len(p)) {
+      M <- which(Z[j, ] != 0)
+      I <- which(Z[j, ] == 0)
+      if (!length(I)) next
+      if (!length(M)) {
+        b[j, ] <- backsolve(chol(Om / s2), stats::rnorm(q))
+        next
+      }
+      OII <- Om[I, I, drop = FALSE]
+      mean <- -solve(OII, Om[I, M, drop = FALSE] %*% b[j, M])
+      b[j, I] <- as.numeric(mean) + backsolve(chol(OII / s2), stats::rnorm(length(I)))
+    }
+  } else {
+    # s2 (section 4.5).
+    s2 <- 1 / stats::rgamma(1, pr$s2[1] + 0.5 * p * q,
+                            rate = pr$s2[2] + 0.5 * sum((b %*% Om) * b))
+  }
   # Sigma (section 4.6), Bartlett decomposition of Omega ~ W(df, S^{-1}).
   E <- Y - X %*% B
   S <- pr$Sigma_scale + crossprod(E) + crossprod(b) / s2
@@ -188,10 +215,13 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   nonsingle <- which(!single)
   pi_alpha <- stats::rbeta(1, pr$pi_alpha[1] + sum(alpha[nonsingle]),
                            pr$pi_alpha[2] + sum(1 - alpha[nonsingle]))
-  # Probit layer (section 4.8).
+  # Probit layer (section 4.8; 4.8b with collapse).
+  cl2 <- bitwAnd(collapse, 2L) > 0
+  on <- if (cl2) alpha[group0 + 1L] != 0 & rowSums(omega != 0) > 0 else rep(TRUE, p)
   mu <- as.numeric(AMAT %*% st$d)
-  chi <- numeric(p)
+  chi <- st$chi
   for (j in seq_len(p)) {
+    if (!on[j]) next
     if (variant == "folded_chi") {
       x <- abs(stats::rnorm(1, mu[j]))
       chi[j] <- if (gamma[j] == 1) x else -x
@@ -205,11 +235,24 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
     }
     chi[j] <- mu[j] + t
   }
-  P <- crossprod(AMAT) + diag(1 / pr$d_var, ncol(AMAT))
-  d <- ref_draw(ref_gauss(P, pr$d_mean / pr$d_var + as.numeric(crossprod(AMAT, chi))))
-  pi_gamma <- as.numeric(stats::pnorm(AMAT %*% d))
-  # pi_omega (section 4.9).
-  pi_omega <- stats::rbeta(1, pr$pi_omega[1] + sum(omega), pr$pi_omega[2] + sum(1 - omega))
+  Aon <- AMAT[on, , drop = FALSE]
+  P <- crossprod(Aon) + diag(1 / pr$d_var, ncol(AMAT))
+  d <- ref_draw(ref_gauss(P, pr$d_mean / pr$d_var + as.numeric(crossprod(Aon, chi[on]))))
+  eta <- as.numeric(AMAT %*% d)
+  for (j in which(!on)) {
+    chi[j] <- eta[j] + stats::rnorm(1)
+    gamma[j] <- as.numeric(chi[j] > 0)
+  }
+  pi_gamma <- as.numeric(stats::pnorm(eta))
+  # pi_omega (section 4.9; 4.9b with collapse).
+  if (cl2) {
+    rows <- alpha[group0 + 1L] * gamma != 0
+    pi_omega <- stats::rbeta(1, pr$pi_omega[1] + sum(omega[rows, ]),
+                             pr$pi_omega[2] + sum(1 - omega[rows, ]))
+    for (j in which(!rows)) for (k in seq_len(q)) omega[j, k] <- ref_bern(ref_logit(pi_omega))
+  } else {
+    pi_omega <- stats::rbeta(1, pr$pi_omega[1] + sum(omega), pr$pi_omega[2] + sum(1 - omega))
+  }
 
   list(b = b, B = B, W = crossprod(X, Y - X %*% B), Sigma = Sigma, Omega = Om, omega = omega,
        alpha = alpha, gamma = gamma, d = d, chi = chi, pi_gamma = pi_gamma, s2 = s2,

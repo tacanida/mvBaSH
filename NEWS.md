@@ -1,3 +1,30 @@
+# mvbash (development version)
+
+## Sampler
+
+* **Faster-mixing hyperparameter updates (`collapse_hyper = TRUE`, the
+  default).**
+  * s², π(ω) and the probit coefficients d are now drawn with the
+    pseudo-prior draws integrated out: the cells of b with z = 0, the ω of
+    excluded predictors, and the γ of predictors that cannot enter the model.
+    Those draws are then refreshed from their prior. The target posterior is
+    unchanged.
+  * Before, each update conditioned on draws from its own prior, so the
+    chains barely moved. Median ESS per 2000 draws (paper design, q = 4):
+    * s²: 18 → 1531
+    * π(ω): 11 → 126
+    * d₀, d₁: 25, 40 → 60, 144
+    * model size: 64 → 299
+  * Pattern probabilities are much more stable: on the diagnostic designs,
+    two independent runs choose the same best subset 96% of the time instead
+    of 87%. See `legacy/sim/diagnose_subsets.md` and `docs/derivations.md`
+    §4.5b, §4.8b and §4.9b.
+  * Run time rises by about 10%.
+  * `collapse_hyper = FALSE` restores the version 2.0 sampler, and `update()`
+    of a fit from version 2.0 keeps using it. The s² part is skipped for the
+    Jeffreys prior `s2 = c(0, 0)`, whose conditional is improper when no
+    cell is active.
+
 # mvbash 2.0.0
 
 The package was renamed from MBIVS to mvbash and rewritten. The original code

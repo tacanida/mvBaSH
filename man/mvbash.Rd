@@ -23,6 +23,7 @@ mvbash(
   keep_data = TRUE,
   refresh = 100,
   seed = NULL,
+  collapse_hyper = TRUE,
   verbose = FALSE
 )
 }
@@ -78,6 +79,18 @@ iterations to remove floating point drift (0 = never).}
 
 \item{seed}{Optional random seed. With several chains each chain gets its
 own seed derived from it, so results do not depend on \code{cores}.}
+
+\item{collapse_hyper}{Update \eqn{s^2}, \eqn{\pi^{(\omega)}} and the probit
+coefficients \eqn{d} with the indicators and effects that do not enter
+the likelihood integrated out (\code{docs/derivations.md}, sections 4.5b, 4.8b
+and 4.9b). These are the cells of \eqn{b} with \eqn{z_{jk} = 0}, the
+\eqn{\omega_{j\cdot}} of excluded predictors and the \eqn{\gamma_j}
+of predictors in excluded groups or with \eqn{\omega_{j\cdot} = 0}.
+Without this, these hyperparameters condition on draws from their own
+prior and mix very slowly (effective sample sizes of 10 to 40 per 2000
+draws in the designs of the paper). The target posterior is the same
+either way. \code{FALSE} gives the sampler of version 2.0. The \eqn{s^2} part
+needs a proper prior and is skipped for the Jeffreys prior.}
 
 \item{verbose}{Print progress.}
 }

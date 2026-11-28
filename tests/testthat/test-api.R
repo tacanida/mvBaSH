@@ -45,6 +45,32 @@ test_that("update appends draws per chain and keeps state", {
   expect_equal(dim(h$draws$B)[3], 40)
 })
 
+test_that("collapse_hyper selects the hyperparameter updates and survives update()", {
+  set.seed(3)
+  X <- matrix(rnorm(30 * 5), 30, 5)
+  Y <- matrix(rnorm(60), 30, 2)
+  pr <- mvbash:::resolve_priors(mvbash_priors(), 2, 1)
+  expect_equal(mvbash:::collapse_code(list(collapse_hyper = TRUE), pr), 3L)
+  expect_equal(mvbash:::collapse_code(list(collapse_hyper = FALSE), pr), 0L)
+  expect_equal(mvbash:::collapse_code(list(), pr), 0L)  # fits from version 2.0
+  prj <- mvbash:::resolve_priors(mvbash_priors(s2 = c(0, 0)), 2, 1)
+  expect_equal(mvbash:::collapse_code(list(collapse_hyper = TRUE), prj), 2L)
+  f1 <- mvbash(Y, X, n_iter = 40, burnin = 10, seed = 9)
+  f0 <- mvbash(Y, X, n_iter = 40, burnin = 10, seed = 9, collapse_hyper = FALSE)
+  expect_true(f1$settings$collapse_hyper)
+  expect_false(f0$settings$collapse_hyper)
+  expect_false(isTRUE(all.equal(f1$draws$s2, f0$draws$s2)))
+  # update() continues with the fit's own setting.
+  set.seed(1); g0 <- update(f0, n_iter = 10)
+  st <- f0$state[[1]]
+  dat <- f0$suff
+  set.seed(1)
+  r0 <- mvbash:::mvbash_run_cpp(mvbash:::cpp_data(dat), st, mvbash:::resolve_priors(f0$settings$priors, 2, 1),
+                                10L, 0L, 1L, 0L, f0$settings$max_block, f0$settings$refresh, FALSE,
+                                FALSE, 0L)
+  expect_equal(unname(g0$draws$s2[31:40]), as.numeric(r0$draws$s2))
+})
+
 test_that("thinning and the conditional sampler work", {
   set.seed(3)
   X <- matrix(rnorm(30 * 5), 30, 5)

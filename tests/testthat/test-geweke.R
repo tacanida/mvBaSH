@@ -78,6 +78,30 @@ test_that("Geweke test passes with the large-group fallback of the collapsed sam
   expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
 })
 
+test_that("Geweke test passes with collapsed hyperparameter updates", {
+  skip_on_cran()
+  g <- geweke_setup(seed = 13)
+  z <- geweke_run(g, function(dat, st, pr) cpp_sweeps(dat, st, pr, "collapsed", collapse = 3L)$state,
+                  30000)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes with collapsed hyperparameters and the large-group fallback", {
+  skip_on_cran()
+  g <- geweke_setup(seed = 14)
+  z <- geweke_run(g, function(dat, st, pr) cpp_sweeps(dat, st, pr, "collapsed", max_block = 2L,
+                                                      collapse = 3L)$state, 30000)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for the conditional sampler with collapsed hyperparameters", {
+  skip_on_cran()
+  g <- geweke_setup(seed = 15)
+  z <- geweke_run(g, function(dat, st, pr) cpp_sweeps(dat, st, pr, "conditional", collapse = 3L)$state,
+                  30000)
+  expect_lt(max(abs(z)), 4, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
 test_that("Geweke test detects the published b update and the folded probit draws", {
   skip_on_cran()
   g <- geweke_setup()

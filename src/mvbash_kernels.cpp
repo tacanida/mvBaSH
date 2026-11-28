@@ -368,10 +368,56 @@ inline arma::mat resid_crossprod(const Data& d, const State& s) {
   return 0.5 * (EtE + EtE.t());
 }
 
+// Active cells z_jk = alpha_g gamma_j omega_jk (the cells with B_jk = Z_jk b_jk free).
+inline arma::mat active_z(const Data& d, const State& s) {
+  arma::mat Z = s.omega;
+  for (int j = 0; j < d.p; ++j) Z.row(j) *= s.alpha[d.group[j]] * s.gamma[j];
+  return Z;
+}
+
 void update_s2(const Data& d, State& s, const Priors& pr) {
   double shape = pr.s2_a + 0.5 * d.p * d.q;
   double rate = pr.s2_b + 0.5 * arma::accu((s.b * s.Omega) % s.b);
   s.s2 = 1.0 / R::rgamma(shape, 1.0 / rate);
+}
+
+// Section 4.5b: (s2, b_inactive) as one block. The inactive cells of b do not
+// enter the likelihood, so integrating them out leaves b_{j,M} ~ N(0, s2 Sigma_MM)
+// for the active set M of each row:
+//   s2 | b_active ~ IG(a + |active|/2, b + 0.5 sum_j b_jM' Sigma_MM^{-1} b_jM).
+// The inactive cells are then redrawn from their prior given the active ones,
+//   b_jI | b_jM ~ N(-Omega_II^{-1} Omega_IM b_jM, s2 Omega_II^{-1}).
+void update_s2_collapsed(const Data& d, State& s, const Priors& pr) {
+  const arma::mat Z = active_z(d, s);
+  double nact = 0.0, quad = 0.0;
+  for (int j = 0; j < d.p; ++j) {
+    arma::uvec M = arma::find(Z.row(j) != 0.0);
+    if (M.n_elem == 0) continue;
+    nact += M.n_elem;
+    arma::vec bM = s.b.row(j).t();
+    bM = bM.elem(M);
+    arma::mat U = arma::chol(arma::mat(s.Sigma.submat(M, M)));
+    arma::vec y = arma::solve(arma::trimatl(U.t()), bM);
+    quad += arma::dot(y, y);
+  }
+  s.s2 = 1.0 / R::rgamma(pr.s2_a + 0.5 * nact, 1.0 / (pr.s2_b + 0.5 * quad));
+  const arma::mat Uprior = arma::chol(s.Omega / s.s2);
+  for (int j = 0; j < d.p; ++j) {
+    arma::uvec M = arma::find(Z.row(j) != 0.0);
+    arma::uvec I = arma::find(Z.row(j) == 0.0);
+    if (I.n_elem == 0) continue;
+    if (M.n_elem == 0) {
+      s.b.row(j) = prior_row(Uprior).t();
+      continue;
+    }
+    arma::vec bj = s.b.row(j).t();
+    arma::mat OII = s.Omega.submat(I, I);
+    arma::vec mean = -arma::solve(OII, arma::mat(s.Omega.submat(I, M)) * bj.elem(M));
+    arma::mat U = arma::chol(arma::mat(OII / s.s2));
+    arma::vec bI = mean + arma::solve(arma::trimatu(U), rnorm_vec(I.n_elem));
+    bj.elem(I) = bI;
+    s.b.row(j) = bj.t();
+  }
 }
 
 // Sigma ~ IW(df, S) via Omega = Sigma^{-1} ~ Wishart(df, S^{-1}) (Bartlett).
@@ -401,10 +447,21 @@ void update_pi_alpha(const Data& d, State& s, const Priors& pr) {
   s.pi_alpha = R::rbeta(pr.pa_a + n1, pr.pa_b + n0);
 }
 
-// Albert-Chib probit step for pi_gamma (section 4.8).
-void update_probit(const Data& d, State& s, const Priors& pr) {
+// Albert-Chib probit step for pi_gamma (section 4.8). With `collapse`
+// (section 4.8b), gamma_j is integrated out where it does not enter the
+// likelihood (alpha_g = 0 or omega_j = 0): d is drawn from the latent variables
+// of the other predictors only, and those gamma_j (with chi_j) are then redrawn
+// from their prior given d.
+void update_probit(const Data& d, State& s, const Priors& pr, bool collapse) {
   arma::vec mu = d.AMAT * s.d;
+  std::vector<bool> on(d.p, true);
+  if (collapse) {
+    for (int j = 0; j < d.p; ++j) {
+      on[j] = s.alpha[d.group[j]] != 0.0 && arma::any(s.omega.row(j) != 0.0);
+    }
+  }
   for (int j = 0; j < d.p; ++j) {
+    if (!on[j]) continue;
     double lu = std::log(R::unif_rand());
     double t;
     if (s.gamma[j] == 1) {
@@ -414,20 +471,50 @@ void update_probit(const Data& d, State& s, const Priors& pr) {
     }
     s.chi[j] = mu[j] + t;
   }
-  arma::mat P = d.AMAT.t() * d.AMAT;
-  P.diag() += 1.0 / pr.d_var;
-  arma::vec h = pr.d_mean / pr.d_var + d.AMAT.t() * s.chi;
+  arma::mat P = arma::diagmat(1.0 / pr.d_var);
+  arma::vec h = pr.d_mean / pr.d_var;
+  for (int j = 0; j < d.p; ++j) {
+    if (!on[j]) continue;
+    arma::vec aj = d.AMAT.row(j).t();
+    P += aj * aj.t();
+    h += aj * s.chi[j];
+  }
   Gauss g;
   gauss_prec(P, h, g);
   s.d = gauss_draw(g);
   arma::vec eta = d.AMAT * s.d;
-  for (int j = 0; j < d.p; ++j) s.pi_gamma[j] = R::pnorm(eta[j], 0.0, 1.0, 1, 0);
+  for (int j = 0; j < d.p; ++j) {
+    if (!on[j]) {
+      s.chi[j] = eta[j] + R::norm_rand();
+      s.gamma[j] = s.chi[j] > 0.0 ? 1.0 : 0.0;
+    }
+    s.pi_gamma[j] = R::pnorm(eta[j], 0.0, 1.0, 1, 0);
+  }
 }
 
-void update_pi_omega(const Data& d, State& s, const Priors& pr) {
-  double n1 = arma::accu(s.omega);
-  double n0 = static_cast<double>(d.p) * d.q - n1;
-  s.pi_omega = R::rbeta(pr.po_a + n1, pr.po_b + n0);
+// Section 4.9. With `collapse` (section 4.9b), omega_j. is integrated out for
+// the predictors where it does not enter the likelihood (alpha_g gamma_j = 0):
+// pi_omega is drawn from the other predictors' indicators only, and those
+// omega_j. are then redrawn from their prior given pi_omega.
+void update_pi_omega(const Data& d, State& s, const Priors& pr, bool collapse) {
+  if (!collapse) {
+    double n1 = arma::accu(s.omega);
+    double n0 = static_cast<double>(d.p) * d.q - n1;
+    s.pi_omega = R::rbeta(pr.po_a + n1, pr.po_b + n0);
+    return;
+  }
+  double n1 = 0.0, n_on = 0.0;
+  for (int j = 0; j < d.p; ++j) {
+    if (s.alpha[d.group[j]] * s.gamma[j] == 0.0) continue;
+    n_on += 1.0;
+    n1 += arma::accu(s.omega.row(j));
+  }
+  s.pi_omega = R::rbeta(pr.po_a + n1, pr.po_b + n_on * d.q - n1);
+  const double lo = logit(s.pi_omega);
+  for (int j = 0; j < d.p; ++j) {
+    if (s.alpha[d.group[j]] * s.gamma[j] != 0.0) continue;
+    for (int k = 0; k < d.q; ++k) s.omega(j, k) = rbern_lo(lo);
+  }
 }
 
 inline double loglik(const Data& d, const State& s) {
@@ -440,11 +527,15 @@ inline double loglik(const Data& d, const State& s) {
 
 // One full sweep in the order used by both the C++ and the R reference:
 // selection block, s2, Sigma, pi_alpha, probit (chi, d, pi_gamma), pi_omega.
+// `collapse` is a bit mask: 1 = s2 with the inactive cells of b integrated out
+// (section 4.5b), 2 = probit and pi_omega with the indicators that do not enter
+// the likelihood integrated out (sections 4.8b, 4.9b). 0 is the sampler of
+// version 2.0.
 // [[Rcpp::export]]
 Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
                           const Rcpp::List& priors, int n_iter, int burnin, int thin,
                           int sampler, int max_block, int refresh, bool store_b,
-                          bool verbose) {
+                          bool verbose, int collapse = 0) {
   Data d = read_data(data);
   Priors pr = read_priors(priors);
   State s = read_state(state);
@@ -456,11 +547,11 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
   int kept = 0;
   for (int it = 1; it <= n_iter; ++it) {
     if (sampler == 0) collapsed_block(d, s, pr, max_block); else conditional_block(d, s, pr);
-    update_s2(d, s, pr);
+    if (collapse & 1) update_s2_collapsed(d, s, pr); else update_s2(d, s, pr);
     update_Sigma(d, s, pr);
     update_pi_alpha(d, s, pr);
-    update_probit(d, s, pr);
-    update_pi_omega(d, s, pr);
+    update_probit(d, s, pr, (collapse & 2) != 0);
+    update_pi_omega(d, s, pr, (collapse & 2) != 0);
     if (refresh > 0 && it % refresh == 0) s.W = d.XtY - d.XtX * s.B;
     if (it > burnin && (it - burnin) % thin == 0 && kept < n_keep) {
       B_out.slice(kept) = s.B;

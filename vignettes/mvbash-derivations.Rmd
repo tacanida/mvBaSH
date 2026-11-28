@@ -232,6 +232,39 @@ $$
 All $p$ rows of $b$ enter, including those with $z_j=0$, because the prior is
 on $b$ and not on $B$.
 
+### 4.5b Collapsed slab scale: $(s^2, b_{\text{inactive}})$ as one block (`collapse_hyper = TRUE`)
+
+The update in §4.5 mixes very slowly. Only the active cells $z_{jk}=1$ of $b$
+carry information about $s^2$. The other cells, usually more than 95% of the
+$pq$, were drawn from $N(0,s^2\Sigma)$ given the *previous* $s^2$, so they
+pull each new draw back towards the old one. In the paper's designs this
+gave an ESS of 10–40 per 2000 draws (`legacy/sim/diagnose_subsets.md`).
+
+The inactive cells do not enter the likelihood. Draw them together with
+$s^2$. For row $j$ let $M_j=\{k: z_{jk}=1\}$ and $I_j$ its complement.
+Integrating $b_{j,I_j}$ out of $N(0,s^2\Sigma)$ leaves
+$b_{j,M_j}\sim N(0, s^2\Sigma_{M_jM_j})$, so
+
+$$
+s^2\mid b_{\text{active}}, Z, \Sigma \sim IG\!\left(a_s+\tfrac12\textstyle\sum_j|M_j|,\
+b_s+\tfrac12\sum_j b_{j,M_j}^\top\Sigma_{M_jM_j}^{-1}b_{j,M_j}\right),
+$$
+
+and then, from the prior given the active cells, with precision $\Omega/s^2$,
+
+$$
+b_{j,I_j}\mid b_{j,M_j}, s^2,\Sigma \sim N\!\left(-\Omega_{I_jI_j}^{-1}\Omega_{I_jM_j}b_{j,M_j},\
+s^2\,\Omega_{I_jI_j}^{-1}\right)
+$$
+
+($N(0,s^2\Sigma)$ for rows with $M_j=\emptyset$). This is an exact draw from
+$p(s^2, b_{\text{inactive}}\mid\text{rest})$, so it leaves the posterior
+invariant. Nothing about $B$ or $W$ changes.
+
+With no active cells, the $s^2$ conditional is the prior, so the step needs a
+proper prior. It is skipped (§4.5 is used) for the Jeffreys prior
+$a_s=b_s=0$.
+
 ### 4.6 Residual covariance $\Sigma$
 
 Collecting the powers of $|\Sigma|$ ($n$ from the likelihood, $p$ from the
@@ -271,14 +304,57 @@ must be ones (the intercept), and the prior mean enters as $\Sigma_d^{-1}M_d$.
 equals the truncated normal only when $\mu_j=0$, so $d$ and $\pi^{(\gamma)}$
 were biased. The Geweke test in §6 detects the folded version.
 
+### 4.8b Collapsed probit step (`collapse_hyper = TRUE`)
+
+$\gamma_j$ enters the likelihood only through $z_j=\alpha_{g(j)}\gamma_j\omega_j$.
+Let $\mathcal J_\gamma=\{j:\alpha_{g(j)}=1,\ \omega_{j\cdot}\ne 0\}$. For
+$j\notin\mathcal J_\gamma$, $\gamma_j$ is a draw from its own prior given
+the previous $d$, and §4.8 lets these draws dominate the update of $d$. The
+collapsed step draws $(\xi, d, \gamma_{\notin\mathcal J_\gamma})$ instead:
+
+* $\xi_j$ for $j\in\mathcal J_\gamma$ as in §4.8;
+* $d\mid\xi_{\mathcal J_\gamma}$ as in §4.8, with $\mathbf A$ restricted to
+  the rows in $\mathcal J_\gamma$;
+* for $j\notin\mathcal J_\gamma$: $\xi_j\sim N(\mathbf A_jd, 1)$ and
+  $\gamma_j=1(\xi_j>0)$, i.e. $\gamma_j\sim Ber(\pi^{(\gamma)}_j)$.
+
+The first two steps are the Albert–Chib Gibbs step for
+$p(d\mid\gamma_{\mathcal J_\gamma})$. The last is an exact draw of the
+integrated-out indicators given $d$.
+
 ### 4.9 $\pi^{(\omega)}$
 
 $Beta(a_\omega+\sum_{j,k}\omega_{jk},\ b_\omega+\sum_{j,k}(1-\omega_{jk}))$.
 
+### 4.9b Collapsed $\pi^{(\omega)}$ (`collapse_hyper = TRUE`)
+
+$\omega_{j\cdot}$ enters the likelihood only if $\alpha_{g(j)}\gamma_j=1$.
+With $\mathcal J_\omega=\{j:\alpha_{g(j)}\gamma_j=1\}$, draw
+$(\pi^{(\omega)}, \omega_{\notin\mathcal J_\omega})$ as one block:
+
+$$
+\pi^{(\omega)}\mid\omega_{\mathcal J_\omega}\sim Beta\!\left(a_\omega+\textstyle\sum_{j\in\mathcal J_\omega,k}\omega_{jk},\
+b_\omega+\sum_{j\in\mathcal J_\omega,k}(1-\omega_{jk})\right),\qquad
+\omega_{jk}\overset{iid}\sim Ber(\pi^{(\omega)})\ \ (j\notin\mathcal J_\omega).
+$$
+
+A predictor with $\gamma_j=1$ but $\omega_{j\cdot}=0$ is in $\mathcal J_\omega$
+and counts $q$ zeros. That is the model as written. The state
+$(\gamma_j=1,\omega_{j\cdot}=0)$ is indistinguishable from $\gamma_j=0$ in
+the likelihood, and it is the main reason $\pi^{(\omega)}$ still mixes more
+slowly than $s^2$.
+
 ### 4.10 Sweep order and validity
 
 Both samplers run the selection block (below), then $s^2$, $\Sigma$,
-$\pi^{(\alpha)}$, $(\xi,d,\pi^{(\gamma)})$ and $\pi^{(\omega)}$.
+$\pi^{(\alpha)}$, $(\xi,d,\pi^{(\gamma)})$ and $\pi^{(\omega)}$. With
+`collapse_hyper = TRUE` (the default), §4.5b, §4.8b and §4.9b
+replace §4.5, §4.8 and §4.9. Each is an exact draw of a block of the joint
+posterior, so the sweep stays valid for either selection block. The
+pseudo-prior draws they refresh ($b$ with $z_{jk}=0$, $\gamma_j$ and
+$\omega_{jk}$ outside the likelihood) only enter later steps as proposals,
+through the $\alpha_g$ step and the conditional sampler's indicator steps.
+Those steps condition on whatever values the state holds, so they stay exact.
 
 * **Conditional sampler [KM].** The selection block is: $b_j$ for
   $j=1..p$ (§4.1); $\alpha_g$ for non-singleton groups, then every $\gamma_j$,

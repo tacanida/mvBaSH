@@ -61,6 +61,17 @@
 #'   `coef(fit, scale = "original")` for the original scale.
 #' @param max_block Largest group block (\eqn{m_g q}) whose effects the
 #'   collapsed sampler integrates out when updating \eqn{\alpha_g}.
+#' @param collapse_hyper Update \eqn{s^2}, \eqn{\pi^{(\omega)}} and the probit
+#'   coefficients \eqn{d} with the indicators and effects that do not enter
+#'   the likelihood integrated out (`docs/derivations.md`, sections 4.5b, 4.8b
+#'   and 4.9b). These are the cells of \eqn{b} with \eqn{z_{jk} = 0}, the
+#'   \eqn{\omega_{j\cdot}} of excluded predictors and the \eqn{\gamma_j}
+#'   of predictors in excluded groups or with \eqn{\omega_{j\cdot} = 0}.
+#'   Without this, these hyperparameters condition on draws from their own
+#'   prior and mix very slowly (effective sample sizes of 10 to 40 per 2000
+#'   draws in the designs of the paper). The target posterior is the same
+#'   either way. `FALSE` gives the sampler of version 2.0. The \eqn{s^2} part
+#'   needs a proper prior and is skipped for the Jeffreys prior.
 #' @param store_b Also store the effect sizes \eqn{b} (including those of
 #'   unselected coefficients). Only \eqn{B = Z \odot b} is needed for inference.
 #' @param keep_data Keep the standardized `X` and centred `Y` in the fit (used
@@ -107,7 +118,7 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
                    sampler = c("collapsed", "conditional"), n_chains = 1, cores = 1,
                    init = "screen", standardize = TRUE, max_block = 400,
                    store_b = FALSE, keep_data = TRUE, refresh = 100, seed = NULL,
-                   verbose = FALSE) {
+                   collapse_hyper = TRUE, verbose = FALSE) {
   call <- match.call()
   sampler <- match.arg(sampler)
   if (!inherits(priors, "mvbash_priors")) {
@@ -123,6 +134,7 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
   settings <- list(n_iter = n_iter, burnin = burnin, thin = thin, sampler = sampler,
                    max_block = as.integer(max_block), store_b = store_b,
                    refresh = as.integer(refresh), priors = priors, standardize = standardize,
+                   collapse_hyper = isTRUE(collapse_hyper),
                    init = if (is.character(init)) init else "user")
   t0 <- proc.time()[["elapsed"]]
   runs <- run_chains(dat, pr, settings, init, seeds, cores, verbose)
@@ -251,8 +263,17 @@ run_one <- function(dat, pr, settings, state, n_iter, burnin, verbose) {
   out <- mvbash_run_cpp(cpp_data(dat), state, pr, as.integer(n_iter), as.integer(burnin),
                         as.integer(settings$thin),
                         if (settings$sampler == "collapsed") 0L else 1L,
-                        settings$max_block, settings$refresh, settings$store_b, verbose)
+                        settings$max_block, settings$refresh, settings$store_b, verbose,
+                        collapse_code(settings, pr))
   out
+}
+
+# Bit mask for mvbash_run_cpp(): 1 = collapsed s2 (proper prior only),
+# 2 = collapsed probit and pi_omega. Fits from version 2.0 have no
+# `collapse_hyper` setting and keep the original sampler in update().
+collapse_code <- function(settings, pr) {
+  if (!isTRUE(settings$collapse_hyper)) return(0L)
+  as.integer(2L + if (all(pr$s2 > 0)) 1L else 0L)
 }
 
 run_chains <- function(dat, pr, settings, init, seeds, cores, verbose, states = NULL,

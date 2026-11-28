@@ -1,0 +1,46 @@
+done in 6.4 min
+
+Causal SNPs selected at BFDR 5% (selection from the diagnostic's short run)
+                        TV run-to-run, before TV run-to-run, after
+q4, s2=0.015, 5/5                       0.152                0.046
+q4, s2=0.05, 10/3                       0.078                0.041
+q4, s2=0.05, 5/5                        0.119                0.040
+q4, s2=0.05, 5/5, indep                 0.095                0.038
+q6, s2=0.05, 5/5                        0.101                0.052
+q6, s2=0.05, 5/5, indep                 0.101                0.051
+                        TV to long ref, before TV to long ref, after
+q4, s2=0.015, 5/5                        0.133                 0.045
+q4, s2=0.05, 10/3                        0.058                 0.029
+q4, s2=0.05, 5/5                         0.104                 0.036
+q4, s2=0.05, 5/5, indep                  0.062                 0.031
+q6, s2=0.05, 5/5                         0.072                 0.037
+q6, s2=0.05, 5/5, indep                  0.065                 0.042
+                        same MAP twice, before same MAP twice, after
+q4, s2=0.015, 5/5                        0.857                 0.929
+q4, s2=0.05, 10/3                        0.843                 0.957
+q4, s2=0.05, 5/5                         0.823                 0.958
+q4, s2=0.05, 5/5, indep                  0.922                 0.984
+q6, s2=0.05, 5/5                         0.876                 0.953
+q6, s2=0.05, 5/5, indep                  0.890                 0.931
+                        MAP = ref MAP, before MAP = ref MAP, after
+q4, s2=0.015, 5/5                       0.821                0.929
+q4, s2=0.05, 10/3                       0.894                0.961
+q4, s2=0.05, 5/5                        0.833                0.958
+q4, s2=0.05, 5/5, indep                 0.930                0.977
+q6, s2=0.05, 5/5                        0.915                0.969
+q6, s2=0.05, 5/5, indep                 0.897                0.959
+                        exact, before exact, after exact, long ref
+q4, s2=0.015, 5/5               0.429        0.536           0.464
+q4, s2=0.05, 10/3               0.469        0.472           0.465
+q4, s2=0.05, 5/5                0.417        0.427           0.417
+q4, s2=0.05, 5/5, indep         0.336        0.359           0.359
+q6, s2=0.05, 5/5                0.372        0.372           0.380
+q6, s2=0.05, 5/5, indep         0.241        0.248           0.248
+
+Pooled:
+ tvrf  tvrc   tvf   tvc samef samec   exf   exc 
+0.097 0.044 0.071 0.035 0.868 0.955 0.381 0.392 
+
+Per-fit ESS (median) and run time (s):
+ess_s2_full ess_s2_coll ess_po_full ess_po_coll   secs_full   secs_coll 
+       24.7      1259.1        15.3       185.1         5.7         6.2 
