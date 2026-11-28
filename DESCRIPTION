@@ -1,20 +1,44 @@
-Package: MBIVS
-Title: Multivariate Bayesian Indicator Variable Selection using spike-and-slab
-Version: 1.0
-Date: 2023-06-06
-Description: The package implements the MBIVS method
-License: GPL (>= 2)
-Encoding: UTF-8
+Package: mvbash
+Type: Package
+Title: Multivariate Bayesian Variable Selection for Multi-Trait Fine Mapping
+Version: 2.0.0
 Authors@R: c(
     person("Travis", "Canida", email = "tacanida@umd.edu", role = c("aut", "cre")),
     person("Tianzhou", "Ma", role = "aut"))
-Author: Travis Canida [aut, cre],
-        Tianzhou Ma [aut].
-Maintainer: Travis Canida <tacanida@gmail.com>
-Depends: R (>= 4.1.2)
-Imports: Rcpp, LaplacesDemon
+Description: Implements mvBaSH (multivariate Bayesian variable selection for
+    heterogeneous responses; Canida et al., 2025, <doi:10.1093/jrsssc/qlae055>),
+    a multivariate spike-and-slab regression for multi-trait genetic fine
+    mapping. Group-, predictor- and predictor-by-trait selection indicators
+    identify which groups of variants, which variants and which subsets of
+    traits carry signal, and a probit prior lets eQTL or other annotations
+    raise prior inclusion probabilities. The Gibbs sampler works on sufficient
+    statistics and offers a partially collapsed scheme that integrates out the
+    effect sizes when updating the indicators. Posterior summaries include
+    posterior inclusion probabilities, Bayesian false discovery rate control,
+    subset posterior inclusion probabilities with permutation-based best
+    subset selection, and diagnostic and summary plots.
+License: GPL (>= 2)
+URL: https://github.com/tacanida/mvbash
+BugReports: https://github.com/tacanida/mvbash/issues
+Encoding: UTF-8
+Depends: R (>= 4.0.0)
+Imports:
+    graphics,
+    grDevices,
+    parallel,
+    Rcpp (>= 1.0.10),
+    stats,
+    utils
+LinkingTo:
+    Rcpp,
+    RcppArmadillo
+Suggests:
+    coda,
+    knitr,
+    rmarkdown,
+    testthat (>= 3.0.0)
+VignetteBuilder: knitr
+Config/testthat/edition: 3
+LazyData: true
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.1.2
-NeedsCompilation: yes
-Packaged: 2023-06-06 3:41:00 UTC; tacanida
-Date/Publication: 2023-06-06 3:41:00 UTC
+RoxygenNote: 7.3.3

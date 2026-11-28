@@ -1,0 +1,506 @@
+// Gibbs sampler for mvBaSH (Canida et al., 2025, JRSS-C 74:331-351).
+//
+// Model:  Y ~ MN(X B, I_n (x) Sigma),  B = Z o b,  z_jk = alpha_g gamma_j omega_jk,
+//         b_j ~ N_q(0, s2 Sigma),  Sigma ~ IW(nu0, Psi),  s2 ~ IG(a, b),
+//         alpha_g ~ Ber(pi_alpha), gamma_j ~ Ber(Phi(A_j' d)), omega_jk ~ Ber(pi_omega).
+//
+// Every update works on sufficient statistics. The sampler keeps
+//   W = X'E = X'Y - X'X B   (p x q)
+// up to date. When rows S of B change by Delta, W -= X'X[, S] Delta. So no update
+// touches the n x p genotype matrix. The derivation of each step is in
+// docs/derivations.md (section numbers below refer to it). The R reference in
+// R/reference.R draws random numbers in exactly the same order. The tests use it
+// to check this file against a direct (non-incremental) implementation.
+
+// [[Rcpp::depends(RcppArmadillo)]]
+#include <RcppArmadillo.h>
+#include <cmath>
+#include <vector>
+
+namespace {
+
+inline double logit(double p) { return std::log(p) - std::log1p(-p); }
+
+// Bernoulli draw from log-odds (stable for any finite or infinite lo).
+inline int rbern_lo(double lo) {
+  double u = R::unif_rand();
+  return u < R::plogis(lo, 0.0, 1.0, 1, 0) ? 1 : 0;
+}
+
+inline arma::vec rnorm_vec(arma::uword k) {
+  arma::vec z(k);
+  for (arma::uword i = 0; i < k; ++i) z[i] = R::norm_rand();
+  return z;
+}
+
+// Gaussian in canonical form N(P^{-1} h, P^{-1}). With P = U'U:
+//   mean = U^{-1} U'^{-1} h,  quad = h' P^{-1} h,  logdet = log|P|.
+// The log marginal likelihood contribution of a block of b (sec. 4.2) is
+// 0.5 * quad - 0.5 * logdet, up to terms that do not involve z.
+struct Gauss {
+  arma::mat U;
+  arma::vec mean;
+  double quad;
+  double logdet;
+};
+
+inline void gauss_prec(const arma::mat& P, const arma::vec& h, Gauss& g) {
+  if (!arma::chol(g.U, P)) {
+    Rcpp::stop("Cholesky factorization failed (precision not positive definite).");
+  }
+  arma::vec y = arma::solve(arma::trimatl(g.U.t()), h);
+  g.mean = arma::solve(arma::trimatu(g.U), y);
+  g.quad = arma::dot(y, y);
+  g.logdet = 2.0 * arma::accu(arma::log(g.U.diag()));
+}
+
+inline double gauss_lml(const Gauss& g) { return 0.5 * g.quad - 0.5 * g.logdet; }
+
+inline arma::vec gauss_draw(const Gauss& g) {
+  arma::vec z = rnorm_vec(g.U.n_rows);
+  return g.mean + arma::solve(arma::trimatu(g.U), z);
+}
+
+struct Data {
+  int n, p, q, G, r;
+  arma::mat XtX, XtY, YtY, AMAT;
+  arma::vec dXtX;
+  arma::uvec group;                  // 0-based group of each predictor
+  std::vector<arma::uvec> members;   // predictors in each group
+  std::vector<bool> singleton;
+};
+
+struct Priors {
+  double s2_a, s2_b, pa_a, pa_b, po_a, po_b, nu0;
+  arma::vec d_mean, d_var;
+  arma::mat Psi;
+};
+
+struct State {
+  arma::mat b, B, W, Sigma, Omega, omega;
+  arma::vec alpha, gamma, d, chi, pi_gamma;
+  double s2, pi_alpha, pi_omega;
+};
+
+Data read_data(const Rcpp::List& L) {
+  Data d;
+  d.XtX = Rcpp::as<arma::mat>(L["XtX"]);
+  d.XtY = Rcpp::as<arma::mat>(L["XtY"]);
+  d.YtY = Rcpp::as<arma::mat>(L["YtY"]);
+  d.AMAT = Rcpp::as<arma::mat>(L["AMAT"]);
+  d.n = Rcpp::as<int>(L["n"]);
+  d.p = d.XtX.n_rows;
+  d.q = d.XtY.n_cols;
+  d.r = d.AMAT.n_cols;
+  d.dXtX = d.XtX.diag();
+  arma::ivec g = Rcpp::as<arma::ivec>(L["group0"]);
+  d.group = arma::conv_to<arma::uvec>::from(g);
+  d.G = Rcpp::as<int>(L["G"]);
+  d.members.resize(d.G);
+  d.singleton.resize(d.G);
+  for (int k = 0; k < d.G; ++k) {
+    d.members[k] = arma::find(d.group == static_cast<arma::uword>(k));
+    d.singleton[k] = d.members[k].n_elem == 1;
+  }
+  return d;
+}
+
+Priors read_priors(const Rcpp::List& L) {
+  Priors pr;
+  arma::vec s2 = Rcpp::as<arma::vec>(L["s2"]);
+  arma::vec pa = Rcpp::as<arma::vec>(L["pi_alpha"]);
+  arma::vec po = Rcpp::as<arma::vec>(L["pi_omega"]);
+  pr.s2_a = s2[0]; pr.s2_b = s2[1];
+  pr.pa_a = pa[0]; pr.pa_b = pa[1];
+  pr.po_a = po[0]; pr.po_b = po[1];
+  pr.d_mean = Rcpp::as<arma::vec>(L["d_mean"]);
+  pr.d_var = Rcpp::as<arma::vec>(L["d_var"]);
+  pr.nu0 = Rcpp::as<double>(L["Sigma_df"]);
+  pr.Psi = Rcpp::as<arma::mat>(L["Sigma_scale"]);
+  return pr;
+}
+
+State read_state(const Rcpp::List& L) {
+  State s;
+  s.b = Rcpp::as<arma::mat>(L["b"]);
+  s.B = Rcpp::as<arma::mat>(L["B"]);
+  s.W = Rcpp::as<arma::mat>(L["W"]);
+  s.Sigma = Rcpp::as<arma::mat>(L["Sigma"]);
+  s.Omega = Rcpp::as<arma::mat>(L["Omega"]);
+  s.omega = Rcpp::as<arma::mat>(L["omega"]);
+  s.alpha = Rcpp::as<arma::vec>(L["alpha"]);
+  s.gamma = Rcpp::as<arma::vec>(L["gamma"]);
+  s.d = Rcpp::as<arma::vec>(L["d"]);
+  s.chi = Rcpp::as<arma::vec>(L["chi"]);
+  s.pi_gamma = Rcpp::as<arma::vec>(L["pi_gamma"]);
+  s.s2 = Rcpp::as<double>(L["s2"]);
+  s.pi_alpha = Rcpp::as<double>(L["pi_alpha"]);
+  s.pi_omega = Rcpp::as<double>(L["pi_omega"]);
+  return s;
+}
+
+Rcpp::List write_state(const State& s) {
+  return Rcpp::List::create(
+    Rcpp::Named("b") = s.b, Rcpp::Named("B") = s.B, Rcpp::Named("W") = s.W,
+    Rcpp::Named("Sigma") = s.Sigma, Rcpp::Named("Omega") = s.Omega,
+    Rcpp::Named("omega") = s.omega,
+    Rcpp::Named("alpha") = Rcpp::NumericVector(s.alpha.begin(), s.alpha.end()),
+    Rcpp::Named("gamma") = Rcpp::NumericVector(s.gamma.begin(), s.gamma.end()),
+    Rcpp::Named("d") = Rcpp::NumericVector(s.d.begin(), s.d.end()),
+    Rcpp::Named("chi") = Rcpp::NumericVector(s.chi.begin(), s.chi.end()),
+    Rcpp::Named("pi_gamma") = Rcpp::NumericVector(s.pi_gamma.begin(), s.pi_gamma.end()),
+    Rcpp::Named("s2") = s.s2, Rcpp::Named("pi_alpha") = s.pi_alpha,
+    Rcpp::Named("pi_omega") = s.pi_omega);
+}
+
+// Replace rows S of B by Bnew and keep W = X'Y - X'X B in sync.
+inline void set_rows(const Data& d, State& s, const arma::uvec& S, const arma::mat& Bnew) {
+  arma::mat Delta = Bnew - s.B.rows(S);
+  if (arma::any(arma::vectorise(Delta) != 0.0)) {
+    s.W -= d.XtX.cols(S) * Delta;
+    s.B.rows(S) = Bnew;
+  }
+}
+
+inline void set_row(const Data& d, State& s, arma::uword j, const arma::rowvec& Bj) {
+  arma::rowvec Delta = Bj - s.B.row(j);
+  if (arma::any(Delta != 0.0)) {
+    s.W -= d.XtX.col(j) * Delta;
+    s.B.row(j) = Bj;
+  }
+}
+
+// Section 4.1: full conditional of row j of b given z_j and everything else.
+//   P = x_j'x_j (Omega o z z') + Omega / s2,   h = z o (Omega r),
+// with r = X_j' (Y - X_{-j} B_{-j}) = W_j' + x_j'x_j B_j'.
+inline void row_system(const Data& d, const State& s, arma::uword j, const arma::vec& z,
+                       const arma::vec& Omr, Gauss& g) {
+  arma::mat P = d.dXtX[j] * (s.Omega % (z * z.t())) + s.Omega / s.s2;
+  arma::vec h = z % Omr;
+  gauss_prec(P, h, g);
+}
+
+// Section 4.3: rows S of b jointly given Z_S (m x q). vec ordering is row-major
+// (predictor a, trait k) -> a * q + k.
+inline void group_system(const Data& d, const State& s, const arma::uvec& S,
+                         const arma::mat& ZS, Gauss& g) {
+  const arma::uword m = S.n_elem, q = d.q;
+  arma::mat GSS = d.XtX.submat(S, S);
+  arma::mat R = s.W.rows(S) + GSS * s.B.rows(S);   // row a: x_a' (Y - X_{-S} B_{-S})
+  arma::mat OmR = R * s.Omega;
+  arma::mat P(m * q, m * q, arma::fill::zeros);
+  arma::vec h(m * q);
+  for (arma::uword a = 0; a < m; ++a) {
+    arma::vec za = ZS.row(a).t();
+    h.subvec(a * q, a * q + q - 1) = za % OmR.row(a).t();
+    for (arma::uword c = 0; c < m; ++c) {
+      arma::vec zc = ZS.row(c).t();
+      arma::mat blk = GSS(a, c) * (s.Omega % (za * zc.t()));
+      if (a == c) blk += s.Omega / s.s2;
+      P.submat(a * q, c * q, a * q + q - 1, c * q + q - 1) = blk;
+    }
+  }
+  gauss_prec(P, h, g);
+}
+
+// Prior draw of one row of b: N(0, s2 Sigma) = N(0, (Omega/s2)^{-1}).
+inline arma::vec prior_row(const arma::mat& Uprior) {
+  arma::vec z = rnorm_vec(Uprior.n_rows);
+  return arma::solve(arma::trimatu(Uprior), z);
+}
+
+// Change in the log-likelihood when rows S of B move by Delta (section 4.4):
+//   tr(Omega Delta' W_S) - 0.5 tr(Omega Delta' X_S'X_S Delta).
+inline double dloglik(const arma::mat& WS, const arma::mat& GSS, const arma::mat& Omega,
+                      const arma::mat& Delta) {
+  return arma::accu((WS * Omega) % Delta) - 0.5 * arma::accu((GSS * Delta * Omega) % Delta);
+}
+
+// ---------------------------------------------------------------------------
+// Selection block, partially collapsed sampler (sampler = "collapsed")
+// ---------------------------------------------------------------------------
+void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block) {
+  const int q = d.q;
+  const double logdetOm = arma::log_det_sympd(s.Omega);
+  const double lml_zero_row = -0.5 * (logdetOm - q * std::log(s.s2));
+  arma::mat Uprior = arma::chol(s.Omega / s.s2);
+  Gauss g;
+
+  // (alpha_g, b_S) for every non-singleton group (section 4.3).
+  const double lo_pa = logit(s.pi_alpha);
+  for (int k = 0; k < d.G; ++k) {
+    if (d.singleton[k]) continue;
+    const arma::uvec& S = d.members[k];
+    const arma::uword m = S.n_elem;
+    arma::mat ZS = s.omega.rows(S);
+    ZS.each_col() %= s.gamma.elem(S);
+    if (static_cast<int>(m * q) > max_block) {
+      // Too large to integrate b_S: alpha_g given b (section 4.4).
+      arma::mat Bon = ZS % s.b.rows(S);
+      arma::mat GSS = d.XtX.submat(S, S);
+      arma::mat WS = s.W.rows(S);
+      double lo = lo_pa + dloglik(WS, GSS, s.Omega, Bon - s.B.rows(S)) -
+                  dloglik(WS, GSS, s.Omega, -s.B.rows(S));
+      s.alpha[k] = rbern_lo(lo);
+      set_rows(d, s, S, s.alpha[k] * Bon);
+      continue;
+    }
+    group_system(d, s, S, ZS, g);
+    double lo = lo_pa + gauss_lml(g) - m * lml_zero_row;
+    s.alpha[k] = rbern_lo(lo);
+    if (s.alpha[k] == 1) {
+      arma::vec v = gauss_draw(g);
+      for (arma::uword a = 0; a < m; ++a) s.b.row(S[a]) = v.subvec(a * q, a * q + q - 1).t();
+      set_rows(d, s, S, ZS % s.b.rows(S));
+    } else {
+      for (arma::uword a = 0; a < m; ++a) s.b.row(S[a]) = prior_row(Uprior).t();
+      set_rows(d, s, S, arma::zeros<arma::mat>(m, q));
+    }
+  }
+
+  // (gamma_j, omega_j., b_j) for every predictor (section 4.2).
+  const double lo_po = logit(s.pi_omega);
+  for (int j = 0; j < d.p; ++j) {
+    const double aj = s.alpha[d.group[j]];
+    arma::vec r = s.W.row(j).t() + d.dXtX[j] * s.B.row(j).t();
+    arma::vec Omr = s.Omega * r;
+    const double lo_pg = logit(s.pi_gamma[j]);
+    arma::vec om = s.omega.row(j).t();
+    if (aj == 0) {
+      s.gamma[j] = rbern_lo(lo_pg);
+      for (int k = 0; k < q; ++k) om[k] = rbern_lo(lo_po);
+    } else {
+      row_system(d, s, j, om, Omr, g);
+      double lml_on = gauss_lml(g);
+      s.gamma[j] = rbern_lo(lo_pg + lml_on - lml_zero_row);
+      if (s.gamma[j] == 0) {
+        for (int k = 0; k < q; ++k) om[k] = rbern_lo(lo_po);
+      } else {
+        double lml_cur = lml_on;
+        for (int k = 0; k < q; ++k) {
+          arma::vec alt = om;
+          alt[k] = 1.0 - om[k];
+          row_system(d, s, j, alt, Omr, g);
+          double lml_alt = gauss_lml(g);
+          double lml1 = om[k] == 1 ? lml_cur : lml_alt;
+          double lml0 = om[k] == 1 ? lml_alt : lml_cur;
+          int newk = rbern_lo(lo_po + lml1 - lml0);
+          if (newk != om[k]) {
+            om[k] = newk;
+            lml_cur = lml_alt;
+          }
+        }
+      }
+    }
+    s.omega.row(j) = om.t();
+    arma::vec z = (aj * s.gamma[j]) * om;
+    row_system(d, s, j, z, Omr, g);
+    s.b.row(j) = gauss_draw(g).t();
+    set_row(d, s, j, (z % s.b.row(j).t()).t());
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Selection block, conditional sampler of the paper (sampler = "conditional")
+// b | Z, then alpha, gamma, omega | b (Kuo and Mallick, 1998).
+// ---------------------------------------------------------------------------
+void conditional_block(const Data& d, State& s, const Priors& pr) {
+  const int q = d.q;
+  Gauss g;
+  // b rows (section 4.1).
+  for (int j = 0; j < d.p; ++j) {
+    arma::vec z = (s.alpha[d.group[j]] * s.gamma[j]) * s.omega.row(j).t();
+    arma::vec r = s.W.row(j).t() + d.dXtX[j] * s.B.row(j).t();
+    row_system(d, s, j, z, s.Omega * r, g);
+    s.b.row(j) = gauss_draw(g).t();
+    set_row(d, s, j, (z % s.b.row(j).t()).t());
+  }
+  // alpha_g (section 4.4).
+  const double lo_pa = logit(s.pi_alpha);
+  for (int k = 0; k < d.G; ++k) {
+    if (d.singleton[k]) continue;
+    const arma::uvec& S = d.members[k];
+    arma::mat ZS = s.omega.rows(S);
+    ZS.each_col() %= s.gamma.elem(S);
+    arma::mat Bon = ZS % s.b.rows(S);
+    arma::mat GSS = d.XtX.submat(S, S);
+    arma::mat WS = s.W.rows(S);
+    double lo = lo_pa + dloglik(WS, GSS, s.Omega, Bon - s.B.rows(S)) -
+                dloglik(WS, GSS, s.Omega, -s.B.rows(S));
+    s.alpha[k] = rbern_lo(lo);
+    set_rows(d, s, S, s.alpha[k] * Bon);
+  }
+  // gamma_j.
+  for (int j = 0; j < d.p; ++j) {
+    arma::mat Wj = s.W.row(j);
+    arma::mat Gjj(1, 1);
+    Gjj(0, 0) = d.dXtX[j];
+    arma::rowvec Bon = s.alpha[d.group[j]] * (s.omega.row(j) % s.b.row(j));
+    double lo = logit(s.pi_gamma[j]) + dloglik(Wj, Gjj, s.Omega, Bon - s.B.row(j)) -
+                dloglik(Wj, Gjj, s.Omega, -s.B.row(j));
+    s.gamma[j] = rbern_lo(lo);
+    set_row(d, s, j, s.gamma[j] * Bon);
+  }
+  // omega_jk.
+  const double lo_po = logit(s.pi_omega);
+  for (int j = 0; j < d.p; ++j) {
+    const double ag = s.alpha[d.group[j]] * s.gamma[j];
+    for (int k = 0; k < q; ++k) {
+      const double WOm = arma::dot(s.W.row(j), s.Omega.col(k));
+      const double c = 0.5 * d.dXtX[j] * s.Omega(k, k);
+      const double don = ag * s.b(j, k) - s.B(j, k);
+      const double doff = -s.B(j, k);
+      double lo = lo_po + (don * WOm - c * don * don) - (doff * WOm - c * doff * doff);
+      s.omega(j, k) = rbern_lo(lo);
+      arma::rowvec Bj = s.B.row(j);
+      Bj[k] = s.omega(j, k) * ag * s.b(j, k);
+      set_row(d, s, j, Bj);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Remaining full conditionals (sections 4.5-4.9)
+// ---------------------------------------------------------------------------
+inline arma::mat resid_crossprod(const Data& d, const State& s) {
+  // E'E = Y'Y - (X'Y)'B - B'W  (E = Y - XB, W = X'E).
+  arma::mat EtE = d.YtY - d.XtY.t() * s.B - s.B.t() * s.W;
+  return 0.5 * (EtE + EtE.t());
+}
+
+void update_s2(const Data& d, State& s, const Priors& pr) {
+  double shape = pr.s2_a + 0.5 * d.p * d.q;
+  double rate = pr.s2_b + 0.5 * arma::accu((s.b * s.Omega) % s.b);
+  s.s2 = 1.0 / R::rgamma(shape, 1.0 / rate);
+}
+
+// Sigma ~ IW(df, S) via Omega = Sigma^{-1} ~ Wishart(df, S^{-1}) (Bartlett).
+void update_Sigma(const Data& d, State& s, const Priors& pr) {
+  const int q = d.q;
+  arma::mat S = pr.Psi + resid_crossprod(d, s) + (s.b.t() * s.b) / s.s2;
+  S = 0.5 * (S + S.t());
+  const double df = pr.nu0 + d.n + d.p;
+  arma::mat L = arma::chol(arma::inv_sympd(S), "lower");
+  arma::mat A(q, q, arma::fill::zeros);
+  for (int i = 0; i < q; ++i) A(i, i) = std::sqrt(R::rchisq(df - i));
+  for (int jc = 0; jc < q; ++jc)
+    for (int i = jc + 1; i < q; ++i) A(i, jc) = R::norm_rand();
+  arma::mat LA = L * A;
+  s.Omega = LA * LA.t();
+  s.Omega = 0.5 * (s.Omega + s.Omega.t());
+  s.Sigma = arma::inv_sympd(s.Omega);
+  s.Sigma = 0.5 * (s.Sigma + s.Sigma.t());
+}
+
+void update_pi_alpha(const Data& d, State& s, const Priors& pr) {
+  double n1 = 0.0, n0 = 0.0;
+  for (int k = 0; k < d.G; ++k) {
+    if (d.singleton[k]) continue;
+    if (s.alpha[k] == 1) n1 += 1.0; else n0 += 1.0;
+  }
+  s.pi_alpha = R::rbeta(pr.pa_a + n1, pr.pa_b + n0);
+}
+
+// Albert-Chib probit step for pi_gamma (section 4.8).
+void update_probit(const Data& d, State& s, const Priors& pr) {
+  arma::vec mu = d.AMAT * s.d;
+  for (int j = 0; j < d.p; ++j) {
+    double lu = std::log(R::unif_rand());
+    double t;
+    if (s.gamma[j] == 1) {
+      t = -R::qnorm(lu + R::pnorm(mu[j], 0.0, 1.0, 1, 1), 0.0, 1.0, 1, 1);
+    } else {
+      t = R::qnorm(lu + R::pnorm(-mu[j], 0.0, 1.0, 1, 1), 0.0, 1.0, 1, 1);
+    }
+    s.chi[j] = mu[j] + t;
+  }
+  arma::mat P = d.AMAT.t() * d.AMAT;
+  P.diag() += 1.0 / pr.d_var;
+  arma::vec h = pr.d_mean / pr.d_var + d.AMAT.t() * s.chi;
+  Gauss g;
+  gauss_prec(P, h, g);
+  s.d = gauss_draw(g);
+  arma::vec eta = d.AMAT * s.d;
+  for (int j = 0; j < d.p; ++j) s.pi_gamma[j] = R::pnorm(eta[j], 0.0, 1.0, 1, 0);
+}
+
+void update_pi_omega(const Data& d, State& s, const Priors& pr) {
+  double n1 = arma::accu(s.omega);
+  double n0 = static_cast<double>(d.p) * d.q - n1;
+  s.pi_omega = R::rbeta(pr.po_a + n1, pr.po_b + n0);
+}
+
+inline double loglik(const Data& d, const State& s) {
+  double ld = arma::log_det_sympd(s.Sigma);
+  return -0.5 * d.n * ld - 0.5 * arma::accu(s.Omega % resid_crossprod(d, s)) -
+         0.5 * d.n * d.q * std::log(2.0 * M_PI);
+}
+
+}  // namespace
+
+// One full sweep in the order used by both the C++ and the R reference:
+// selection block, s2, Sigma, pi_alpha, probit (chi, d, pi_gamma), pi_omega.
+// [[Rcpp::export]]
+Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
+                          const Rcpp::List& priors, int n_iter, int burnin, int thin,
+                          int sampler, int max_block, int refresh, bool store_b,
+                          bool verbose) {
+  Data d = read_data(data);
+  Priors pr = read_priors(priors);
+  State s = read_state(state);
+  const int n_keep = n_iter > burnin ? (n_iter - burnin) / thin : 0;
+  arma::cube B_out(d.p, d.q, n_keep), b_out, Sig_out(d.q, d.q, n_keep);
+  if (store_b) b_out.set_size(d.p, d.q, n_keep);
+  arma::mat alpha_out(n_keep, d.G), gamma_out(n_keep, d.p), d_out(n_keep, d.r);
+  arma::vec s2_out(n_keep), pa_out(n_keep), po_out(n_keep), ll_out(n_keep);
+  int kept = 0;
+  for (int it = 1; it <= n_iter; ++it) {
+    if (sampler == 0) collapsed_block(d, s, pr, max_block); else conditional_block(d, s, pr);
+    update_s2(d, s, pr);
+    update_Sigma(d, s, pr);
+    update_pi_alpha(d, s, pr);
+    update_probit(d, s, pr);
+    update_pi_omega(d, s, pr);
+    if (refresh > 0 && it % refresh == 0) s.W = d.XtY - d.XtX * s.B;
+    if (it > burnin && (it - burnin) % thin == 0 && kept < n_keep) {
+      B_out.slice(kept) = s.B;
+      if (store_b) b_out.slice(kept) = s.b;
+      Sig_out.slice(kept) = s.Sigma;
+      alpha_out.row(kept) = s.alpha.t();
+      gamma_out.row(kept) = s.gamma.t();
+      d_out.row(kept) = s.d.t();
+      s2_out[kept] = s.s2;
+      pa_out[kept] = s.pi_alpha;
+      po_out[kept] = s.pi_omega;
+      ll_out[kept] = loglik(d, s);
+      ++kept;
+    }
+    if (it % 50 == 0) Rcpp::checkUserInterrupt();
+    if (verbose && it % std::max(1, n_iter / 10) == 0) {
+      Rcpp::Rcout << "iteration " << it << "/" << n_iter << "  model size "
+                  << arma::accu(s.B != 0.0) << "\n";
+    }
+  }
+  Rcpp::List draws = Rcpp::List::create(
+    Rcpp::Named("B") = B_out, Rcpp::Named("Sigma") = Sig_out,
+    Rcpp::Named("alpha") = alpha_out, Rcpp::Named("gamma") = gamma_out,
+    Rcpp::Named("d") = d_out, Rcpp::Named("s2") = s2_out,
+    Rcpp::Named("pi_alpha") = pa_out, Rcpp::Named("pi_omega") = po_out,
+    Rcpp::Named("loglik") = ll_out);
+  if (store_b) draws["b"] = b_out;
+  return Rcpp::List::create(Rcpp::Named("draws") = draws,
+                            Rcpp::Named("state") = write_state(s));
+}
+
+// Log marginal likelihood contribution used by the collapsed steps, exported
+// for the tests (section 4.2): 0.5 h'P^{-1}h - 0.5 log|P| for rows S given Z_S.
+// [[Rcpp::export]]
+double block_lml_cpp(const Rcpp::List& data, const Rcpp::List& state, arma::uvec S1,
+                     const arma::mat& ZS) {
+  Data d = read_data(data);
+  State s = read_state(state);
+  arma::uvec S = S1 - 1;
+  Gauss g;
+  group_system(d, s, S, ZS, g);
+  return gauss_lml(g);
+}

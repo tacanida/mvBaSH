@@ -1,0 +1,143 @@
+---
+title: "Getting started with mvbash"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with mvbash}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.5)
+```
+
+mvBaSH (Canida et al., 2025) fine-maps a genomic region for several
+correlated traits at once. Each coefficient $\beta_{gj,k}$ (SNP $j$ in LD block
+or annotated group $g$, trait $k$) is switched on by three indicators:
+
+* $\alpha_g$: the group carries signal;
+* $\gamma_{gj}$: the SNP is causal within its group;
+* $\omega_{gj,k}$: the SNP acts on trait $k$.
+
+A probit prior lets annotations such as eQTL status raise
+$P(\gamma_{gj}=1)$. The output answers three questions: which SNPs are causal
+(PIP and Bayesian FDR), which traits each one affects (trait-level PIPs and
+best subsets), and how large the effects are (posterior median).
+
+## Simulated data
+
+`simulate_mvbash()` follows the simulation designs of the paper. Scenario IV
+has 10 causal SNPs in 3 LD blocks, each acting on a random subset of traits.
+
+```{r}
+library(mvbash)
+set.seed(7)
+sim <- simulate_mvbash(scenario = "IV", q = 4, s2 = 0.05)
+dim(sim$X)
+table(sim$group)
+sapply(sim$subsets, paste, collapse = " + ")
+```
+
+## Fitting
+
+```{r}
+fit <- mvbash(sim$Y, sim$X, group = sim$group, A = sim$A,
+              n_iter = 3000, burnin = 1000, n_chains = 2, seed = 1)
+fit
+```
+
+Notes on the main options:
+
+* **Hyperparameters.** These come from `mvbash_priors()`. The prior on the
+  slab scale $s^2$ matters most (`vignette("mvbash-derivations")`, section 7).
+  `mcem_nu()` tunes it by Monte Carlo EM, as in the paper.
+* **Sampler.** The default `sampler = "collapsed"` integrates the effect sizes
+  out when updating the indicators. `sampler = "conditional"` is the sampler
+  of the paper's supplement, with its errors corrected.
+* **Predictor scaling.** Columns of `X` are standardized, so effects are per
+  standard deviation of genotype. `coef(fit, scale = "original")` reports
+  them per allele.
+
+## Convergence
+
+```{r, fig.height = 6}
+plot(fit, "trace")
+```
+
+```{r}
+d <- mcmc_diagnostics(fit)
+d[, c("parameter", "mean", "ess", "rhat")]
+```
+
+## Which SNPs are causal?
+
+The PIP of a SNP is the posterior probability that it affects at least one
+trait. SNPs are selected by controlling the Bayesian FDR.
+
+```{r}
+plot(fit, "pip", alpha = 0.05, truth = sim$causal)
+selected(fit, alpha = 0.05)
+sim$causal
+```
+
+Group-level PIPs and the LD structure help explain borderline SNPs:
+
+```{r}
+plot(fit, "group_pip")
+plot(fit, "ld", predictors = 1:40)
+```
+
+## Which traits does each SNP affect?
+
+```{r}
+plot(fit, "trait_pip", alpha = 0.1, truth = sim$B)
+```
+
+`best_subset()` reports the most probable set of traits for every selected
+SNP. It also reports `prob`, the posterior probability that this is exactly
+the SNP's support given that the SNP is causal.
+
+```{r}
+bs <- best_subset(fit, alpha = 0.1)
+bs
+plot_subsets(bs, predictors = bs$predictor[1:4])
+```
+
+`method = "permutation"` runs Algorithm 1 of the paper. Both its reference
+distributions are available: the manuscript's cell permutation, and the
+row resampling of the authors' original script. A simulation benchmark in
+the source repository (`legacy/sim/benchmark_subsets.md`) found the default
+`"map"` rule more accurate than either.
+
+```{r}
+best_subset(fit, alpha = 0.1, method = "permutation", reference = "rows", R = 100, seed = 1)
+```
+
+## Effect sizes
+
+The posterior median is the paper's point estimator. It is zero for
+coefficients whose trait-level PIP is below 1/2.
+
+```{r}
+round(coef(fit)[selected(fit), ], 3)
+plot(fit, "effects", alpha = 0.1)
+head(trait_effects(fit, alpha = 0.1))
+```
+
+The residual correlation shows how much the joint model borrows across traits:
+
+```{r, fig.width = 5, fig.height = 4}
+plot(fit, "sigma")
+```
+
+## Continuing a run and migrating from version 1.x
+
+`update(fit, n_iter = 2000)` continues every chain and appends the draws. The
+old functions `f()`, `f_extend()`, `get_pips()` and `pos_med()` still work but
+are deprecated (see `?"mvbash-deprecated"`). Two version 1.x results change:
+
+* **Effect-size update.** It was wrong in both the original code and the
+  supplement. Fits now differ, mostly for SNPs that act on some traits but
+  not others.
+* **Default $s^2$ prior.** It is now proper. The old improper prior selected
+  too many small effects.

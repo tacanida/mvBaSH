@@ -1,0 +1,7 @@
+.Rproj.user
+.Rhistory
+.DS_Store
+src/*.o
+src/*.so
+src/*.dll
+inst/doc

@@ -1,0 +1,98 @@
+fit_small <- local({
+  fit <- NULL
+  function() {
+    if (is.null(fit)) {
+      set.seed(4)
+      sim <- simulate_mvbash(n = 200, group_sizes = c(5, 5, 5, 5), q = 3, n_causal = 3,
+                             heterogeneous = TRUE, s2 = 0.1)
+      fit <<- list(sim = sim, fit = mvbash(sim$Y, sim$X, sim$group, sim$A, n_iter = 600,
+                                           burnin = 200, n_chains = 2, seed = 1))
+    }
+    fit
+  }
+})
+
+test_that("bfdr selects the largest set with BFDR <= alpha and respects ties", {
+  pips <- c(a = 0.99, b = 0.95, c = 0.6, d = 0.2, e = 0.01)
+  thr <- bfdr(pips, 0.1)
+  expect_equal(names(pips)[pips >= thr], c("a", "b"))
+  expect_lte(attr(thr, "bfdr"), 0.1)
+  expect_equal(attr(bfdr(pips, 0.2), "n_selected"), 3)
+  expect_gt(bfdr(c(0.3, 0.2), 0.05), 1)
+  tied <- c(0.99, 0.8, 0.8)
+  expect_equal(sum(tied >= bfdr(tied, 0.1)), 1)
+  expect_error(bfdr(c(0.5, 1.2)))
+})
+
+test_that("PIP summaries are consistent", {
+  f <- fit_small()$fit
+  pp <- pip(f)
+  tp <- trait_pip(f)
+  expect_equal(dim(tp), c(20, 3))
+  expect_true(all(pp >= apply(tp, 1, max) - 1e-12))
+  expect_true(all(pp <= pmin(1, rowSums(tp)) + 1e-12))
+  gp <- group_pip(f)
+  expect_length(gp, 4)
+  for (g in names(gp)) expect_gte(gp[[g]], max(pp[f$group == g]) - 1e-12)
+  sp <- subset_pip(f, predictors = 1:20)
+  expect_equal(unname(sp[, c("trait1", "trait2", "trait3")]), unname(tp), tolerance = 1e-12)
+  ex <- subset_pip(f, predictors = 1:20, type = "exact")
+  expect_equal(unname(rowSums(ex)), unname(pp), tolerance = 1e-12)
+  expect_true(all(sp >= ex - 1e-12))
+  cond <- subset_pip(f, predictors = 1:20, type = "conditional")
+  expect_true(all(cond >= sp - 1e-12))
+  expect_equal(cond[, 1:2], sp[, 1:2])
+})
+
+test_that("best_subset methods return valid subsets", {
+  f <- fit_small()$fit
+  pr <- fit_small()$sim$causal
+  for (m in c("map", "bayes_factor", "median")) {
+    bs <- best_subset(f, predictors = pr, method = m)
+    expect_s3_class(bs, "mvbash_subsets")
+    expect_equal(nrow(bs), length(pr))
+    expect_true(all(bs$best_subset %in% colnames(subset_pip(f, predictors = pr))))
+    expect_true(all(bs$prob >= 0 & bs$prob <= 1))
+  }
+  bs <- best_subset(f, predictors = pr, method = "map")
+  ex <- subset_pip(f, predictors = pr, type = "exact")
+  expect_equal(bs$best_subset, colnames(ex)[apply(ex, 1, which.max)])
+  for (ref in c("cells", "rows")) for (ty in c("all", "conditional")) {
+    bp <- best_subset(f, predictors = pr, method = "permutation", reference = ref, type = ty,
+                      R = 30, seed = 1)
+    expect_true(all(is.finite(bp$score)))
+  }
+  expect_output(print(bs), "posterior mode")
+})
+
+test_that("coef, trait_effects, predict and summary work", {
+  f <- fit_small()$fit
+  cm <- coef(f)
+  expect_equal(dim(cm), c(20, 3))
+  expect_equal(coef(f, scale = "original"), cm / f$scaling$x_scale)
+  ef <- trait_effects(f, predictors = 1:2)
+  expect_equal(nrow(ef), 6)
+  expect_true(all(ef$lower <= ef$upper))
+  pr <- predict(f)
+  expect_equal(dim(pr), c(200, 3))
+  s <- summary(f, alpha = 0.2)
+  expect_s3_class(s, "summary.mvbash")
+  expect_output(print(s), "Hyperparameters")
+  rc <- residual_cov(f)
+  expect_equal(unname(diag(rc$correlation)), rep(1, 3))
+})
+
+test_that("diagnostics and plots run", {
+  f <- fit_small()$fit
+  d <- mcmc_diagnostics(f)
+  expect_true(all(c("ess", "rhat") %in% names(d)))
+  expect_true(any(is.finite(d$rhat)))
+  if (requireNamespace("coda", quietly = TRUE)) expect_s3_class(as_mcmc(f), "mcmc.list")
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off())
+  for (ty in c("pip", "trait_pip", "effects", "group_pip", "trace", "running_pip", "sigma", "ld")) {
+    expect_no_error(plot(f, ty))
+  }
+  expect_no_error(plot_subsets(best_subset(f, predictors = fit_small()$sim$causal)))
+  expect_no_error(plot_trait_pip(f, truth = fit_small()$sim$B))
+})

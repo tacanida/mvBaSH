@@ -1,0 +1,9 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^docs$
+^LICENSE$
+^\.DS_Store$
+^.*\.o$
+^.*\.so$
+^tools$
+^legacy$

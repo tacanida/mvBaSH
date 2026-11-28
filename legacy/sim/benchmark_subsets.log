@@ -1,0 +1,88 @@
+q4, s2=0.015, 5 causal / 5 groups: 0.4 min
+q4, s2=0.05, 5 causal / 5 groups: 0.5 min
+q4, s2=0.05, 10 causal / 3 groups: 0.5 min
+q6, s2=0.05, 5 causal / 5 groups: 1 min
+
+== q4, s2=0.015, 5 causal / 5 groups ( 40 reps, 200 causal SNPs )
+                exact jaccard hamming est_size
+user_script     0.180   0.485   1.705    2.105
+perm_rows_cond  0.185   0.496   1.690    2.120
+alg1_cells      0.145   0.503   1.675    2.075
+perm_rows_eq12  0.230   0.508   1.625    1.875
+perm_cells_cond 0.145   0.518   1.660    2.430
+map             0.245   0.489   1.625    1.665
+bayes_factor    0.270   0.514   1.585    1.745
+median          0.240   0.499   1.595    1.705
+median_uncond   0.205   0.430   1.765    1.245
+true mean subset size: 2.52 
+
+== q4, s2=0.05, 5 causal / 5 groups ( 40 reps, 200 causal SNPs )
+                exact jaccard hamming est_size
+user_script     0.180   0.517   1.525    1.765
+perm_rows_cond  0.175   0.517   1.525    1.805
+alg1_cells      0.180   0.571   1.470    2.550
+perm_rows_eq12  0.275   0.579   1.320    1.850
+perm_cells_cond 0.165   0.584   1.545    3.325
+map             0.325   0.611   1.190    2.060
+bayes_factor    0.330   0.594   1.235    1.845
+median          0.320   0.615   1.185    2.125
+median_uncond   0.320   0.579   1.290    1.810
+true mean subset size: 2.56 
+
+== q4, s2=0.05, 10 causal / 3 groups ( 40 reps, 400 causal SNPs )
+                exact jaccard hamming est_size
+user_script     0.238   0.549   1.413    1.698
+perm_rows_cond  0.235   0.549   1.415    1.705
+alg1_cells      0.160   0.581   1.478    3.038
+perm_rows_eq12  0.372   0.623   1.205    1.845
+perm_cells_cond 0.152   0.570   1.643    3.562
+map             0.385   0.651   1.150    2.275
+bayes_factor    0.385   0.633   1.117    1.792
+median          0.348   0.647   1.150    2.335
+median_uncond   0.350   0.616   1.192    1.968
+true mean subset size: 2.42 
+
+== q6, s2=0.05, 5 causal / 5 groups ( 40 reps, 200 causal SNPs )
+                exact jaccard hamming est_size
+user_script     0.135   0.523   2.070    2.690
+perm_rows_cond  0.120   0.509   2.185    2.735
+alg1_cells      0.095   0.505   2.055    2.405
+perm_rows_eq12  0.240   0.585   1.765    2.715
+perm_cells_cond 0.095   0.528   2.335    4.475
+map             0.290   0.608   1.725    3.355
+bayes_factor    0.290   0.607   1.585    2.355
+median          0.265   0.608   1.660    3.370
+median_uncond   0.275   0.589   1.650    2.880
+true mean subset size: 3.45 
+
+== By true subset size (all settings pooled), exact recovery
+  user_script perm_rows_cond alg1_cells perm_rows_eq12 perm_cells_cond   map
+1       0.396          0.388      0.031          0.533           0.026 0.546
+2       0.266          0.278      0.226          0.331           0.069 0.282
+3       0.071          0.050      0.292          0.192           0.117 0.138
+4       0.090          0.090      0.068          0.172           0.344 0.348
+5       0.000          0.000      0.000          0.200           0.000 0.143
+6       0.034          0.034      0.000          0.138           0.517 0.586
+  bayes_factor median median_uncond
+1        0.581  0.476         0.568
+2        0.355  0.274         0.258
+3        0.208  0.146         0.150
+4        0.226  0.317         0.226
+5        0.200  0.171         0.171
+6        0.172  0.586         0.517
+
+== Causal SNPs with PIP >= 0.9 only, exact recovery
+    user_script  perm_rows_cond      alg1_cells  perm_rows_eq12 perm_cells_cond 
+          0.231           0.225           0.214           0.408           0.155 
+            map    bayes_factor          median   median_uncond 
+          0.439           0.460           0.423           0.427 
+
+== Agreement of perm_rows_cond with user_script (same rule, independent random reference)
+identical choice: 0.718 
+
+Mean seconds per dataset:
+                                  user_script alg1_cells  map
+q4, s2=0.015, 5 causal / 5 groups        4.00       0.26 0.17
+q4, s2=0.05, 5 causal / 5 groups         4.08       0.27 0.17
+q4, s2=0.05, 10 causal / 3 groups        4.01       0.34 0.17
+q6, s2=0.05, 5 causal / 5 groups        17.09       0.31 0.17

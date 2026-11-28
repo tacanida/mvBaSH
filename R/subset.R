@@ -1,0 +1,263 @@
+# Subset PIPs and best response subset selection (section 3.3 and Algorithm 1
+# of Canida et al., 2025), plus permutation-free alternatives.
+
+# Labels of the 2^q - 1 non-empty subsets, indexed by bit pattern 1..2^q - 1.
+subset_labels <- function(traits) {
+  q <- length(traits)
+  vapply(seq_len(2^q - 1), function(m) {
+    paste(traits[bitwAnd(m, 2^(seq_len(q) - 1)) > 0], collapse = "+")
+  }, character(1))
+}
+
+popcount <- function(x, q) vapply(x, function(v) sum(bitwAnd(v, 2^(seq_len(q) - 1)) > 0), numeric(1))
+
+# Inclusion matrix: entry [c + 1, M] is 1 when pattern c contains subset M
+# ("all") or equals it ("exact").
+pattern_map <- function(q, type) {
+  cs <- 0:(2^q - 1)
+  Ms <- seq_len(2^q - 1)
+  if (type == "exact") return(outer(cs, Ms, `==`) * 1)
+  outer(cs, Ms, function(c, m) (bitwAnd(c, m) == m) * 1)
+}
+
+# S x |J| matrix of bit patterns of predictors J from an S x (p q) matrix of
+# 0/1 cells (column (k - 1) p + j is cell j, k), optionally after permuting
+# the cells.
+pattern_codes <- function(N, J, p, q, perm = NULL) {
+  codes <- matrix(0L, nrow(N), length(J))
+  for (k in seq_len(q)) {
+    cols <- J + (k - 1) * p
+    if (!is.null(perm)) cols <- perm[cols]
+    codes <- codes + N[, cols, drop = FALSE] * as.integer(2^(k - 1))
+  }
+  codes
+}
+
+# |J| x 2^q matrix of pattern frequencies (column c + 1 is pattern c).
+pattern_freq <- function(codes, q) {
+  t(apply(codes, 2, function(cd) tabulate(cd + 1L, 2^q))) / nrow(codes)
+}
+
+cells_matrix <- function(fit) {
+  nz <- fit$draws$B != 0
+  dims <- dim(nz)
+  t(matrix(as.integer(nz), dims[1] * dims[2], dims[3]))
+}
+
+# Subset PIPs (rows: predictors, cols: subsets) from pattern frequencies.
+#   all:         P(beta_k != 0 for all k in M)                    (eq. 12)
+#   exact:       P(support = M)
+#   conditional: P(all k in M | support size is 0 or >= |M|), the definition
+#                used in the authors' original script (equals "all" for |M| = 1)
+subset_from_freq <- function(freq, q, type) {
+  if (type != "conditional") return(freq %*% pattern_map(q, type))
+  num <- freq %*% pattern_map(q, "all")
+  szc <- popcount(0:(2^q - 1), q)
+  szM <- popcount(seq_len(2^q - 1), q)
+  den <- freq %*% outer(szc, szM, function(c, m) (c == 0 | c >= m) * 1)
+  out <- num / den
+  out[, szM == 1] <- num[, szM == 1]
+  out[is.na(out)] <- 0
+  out
+}
+
+check_q <- function(q) {
+  if (q > 12) stop("Subset PIPs enumerate 2^q - 1 subsets; q must be at most 12.", call. = FALSE)
+}
+
+#' Subset posterior inclusion probabilities
+#'
+#' For a predictor \eqn{gj} and a non-empty subset \eqn{M_S} of the traits,
+#' the subset PIP of equation (12) of the paper is
+#' \deqn{PIP_{gj}^{M_S} = P(\beta_{gj,k} \ne 0 \ \forall k \in M_S \mid X, Y).}
+#' A subset's PIP is at most that of any of its subsets, so small subsets are
+#' favoured when PIPs are compared directly. `type = "exact"` gives the
+#' posterior probability that the support of \eqn{\beta_{gj}} is exactly
+#' \eqn{M_S}, and `type = "conditional"` the size-adjusted version used in the
+#' authors' original script, \eqn{P(\text{all } k \in M_S \mid |supp| = 0
+#' \text{ or } |supp| \ge |M_S|)}.
+#'
+#' @param fit An `mvbash` fit.
+#' @param predictors Predictor names or indices; default the predictors
+#'   selected at BFDR `alpha` (the top 20 by PIP if none is selected).
+#' @param alpha BFDR level for the default predictors.
+#' @param type `"all"` (equation 12), `"exact"` or `"conditional"`.
+#' @return A matrix with one row per predictor and one column per non-empty
+#'   subset (labelled by the trait names joined with `+`).
+#' @examples
+#' set.seed(1)
+#' sim <- simulate_mvbash(n = 300, group_sizes = c(5, 5, 5), q = 3, n_causal = 2,
+#'                        heterogeneous = TRUE, s2 = 0.1)
+#' fit <- mvbash(sim$Y, sim$X, sim$group, n_iter = 600, burnin = 200)
+#' round(subset_pip(fit, predictors = sim$causal), 2)
+#' sim$subsets
+#' @export
+subset_pip <- function(fit, predictors = NULL, alpha = 0.05,
+                       type = c("all", "exact", "conditional")) {
+  check_fit(fit)
+  type <- match.arg(type)
+  q <- length(fit$trait_names)
+  check_q(q)
+  pr <- pick_predictors(fit, predictors, alpha, fallback = "top")
+  J <- match(pr, fit$predictor_names)
+  freq <- pattern_freq(pattern_codes(cells_matrix(fit), J, length(fit$predictor_names), q), q)
+  out <- subset_from_freq(freq, q, type)
+  dimnames(out) <- list(pr, subset_labels(fit$trait_names))
+  out
+}
+
+#' Best response subset of each selected predictor
+#'
+#' Chooses, for each selected predictor, the subset of traits it acts on.
+#'
+#' @section Methods:
+#' * `"map"` (default): the posterior mode of the support pattern among
+#'   non-empty patterns, \eqn{\arg\max_{M} P(supp(\beta_{gj}) = M \mid X, Y)}.
+#'   This is the Bayes rule for recovering the exact subset (0-1 loss). The
+#'   score is \eqn{P(supp = M \mid supp \ne \emptyset)}, which also serves as
+#'   the posterior probability that the reported subset is right.
+#' * `"bayes_factor"`: the pattern with the largest posterior-to-prior odds,
+#'   the prior being independent \eqn{Ber(\pi^{(\omega)})} indicators with
+#'   \eqn{\pi^{(\omega)}} at its posterior mean. It corrects the mode for the
+#'   prior's preference for small or large subsets.
+#' * `"median"`: the traits with \eqn{P(\beta_{gj,k} \ne 0 \mid \beta_{gj} \ne 0)
+#'   \ge 1/2}, i.e. the support of the posterior median given that the
+#'   predictor is causal (the single most probable trait if no trait reaches
+#'   1/2).
+#' * `"permutation"`: Algorithm 1 of the paper. Each subset PIP is compared
+#'   with its distribution under `R` permutations,
+#'   \deqn{Z_{gj}^{M_S} = (PIP_{gj}^{M_S} - \overline{PIP}^{M_S,\cdot}) /
+#'   sd_r(PIP^{M_S,r}),}
+#'   and the subset with the largest \eqn{Z} is chosen. With
+#'   `reference = "cells"` (the manuscript's description) one random reordering
+#'   of the \eqn{pq} cells of the coefficient matrix is applied to every stored
+#'   draw; with `reference = "rows"` (the authors' original script) the
+#'   reference is the subset PIPs of `R` predictors drawn at random, with
+#'   replacement. `reference = "rows", type = "conditional"` reproduces the
+#'   original script. When all reference values of a subset are equal, its
+#'   standard deviation is replaced by `sd_floor`.
+#'
+#' In simulations from the paper's heterogeneous designs (see
+#' `legacy/sim/benchmark_subsets.md` in the source repository) `"map"` and
+#' `"bayes_factor"` recovered the true subset most often, the permutation
+#' method with `reference = "rows"` and `type = "all"` came next, and the
+#' cell-permutation reference and the conditional subset PIP were biased
+#' towards large and small subsets respectively.
+#'
+#' @param fit An `mvbash` fit.
+#' @param alpha BFDR level used to select predictors.
+#' @param predictors Optional predictor names or indices to use instead of the
+#'   BFDR selection.
+#' @param method `"map"`, `"bayes_factor"`, `"median"` or `"permutation"`.
+#' @param reference,type,R,sd_floor Permutation method only: reference
+#'   distribution, subset PIP definition (see [subset_pip()]), number of
+#'   permutations, and lower bound for the reference standard deviation
+#'   (default \eqn{1/S}, the resolution of a PIP from \eqn{S} draws).
+#' @param seed Optional random seed for the permutations.
+#' @return An object of class `mvbash_subsets`: a data frame with one row per
+#'   predictor (`predictor`, `group`, `pip`, `best_subset`, `size`, `score`,
+#'   `prob` = posterior probability that the support is exactly the chosen
+#'   subset given that the predictor is included, and `subset_pip` = the
+#'   equation (12) PIP of the chosen subset). The attribute `score` holds the
+#'   predictor-by-subset score matrix and `prob` the matrix of exact-pattern
+#'   probabilities given inclusion.
+#' @seealso [subset_pip()], [plot_subsets()]
+#' @examples
+#' set.seed(1)
+#' sim <- simulate_mvbash(n = 300, group_sizes = c(5, 5, 5), q = 3, n_causal = 2,
+#'                        heterogeneous = TRUE, s2 = 0.1)
+#' fit <- mvbash(sim$Y, sim$X, sim$group, n_iter = 600, burnin = 200)
+#' best_subset(fit, alpha = 0.1)
+#' best_subset(fit, alpha = 0.1, method = "permutation", R = 50)
+#' sim$subsets
+#' @export
+best_subset <- function(fit, alpha = 0.05, predictors = NULL,
+                        method = c("map", "bayes_factor", "median", "permutation"),
+                        reference = c("cells", "rows"), type = c("all", "exact", "conditional"),
+                        R = 200, sd_floor = NULL, seed = NULL) {
+  check_fit(fit)
+  method <- match.arg(method)
+  reference <- match.arg(reference)
+  type <- match.arg(type)
+  tn <- fit$trait_names
+  q <- length(tn)
+  check_q(q)
+  p <- length(fit$predictor_names)
+  pr <- pick_predictors(fit, predictors, alpha, fallback = "error")
+  J <- match(pr, fit$predictor_names)
+  N <- cells_matrix(fit)
+  S <- nrow(N)
+  freq <- pattern_freq(pattern_codes(N, J, p, q), q)
+  incl <- pmax(1 - freq[, 1], 1 / S)
+  prob <- freq[, -1, drop = FALSE] / incl
+  labs <- subset_labels(tn)
+  size <- popcount(seq_len(2^q - 1), q)
+
+  score <- switch(method,
+    map = prob,
+    bayes_factor = {
+      po <- mean(fit$draws$pi_omega)
+      prior <- po^size * (1 - po)^(q - size)
+      sweep(log(pmax(prob, 1e-300)), 2, log(prior))
+    },
+    median = {
+      # tp[i, k] = P(beta_k != 0 | included). Score: 1 for the chosen subset.
+      contains <- outer(seq_len(2^q - 1), seq_len(q), function(m, k) bitwAnd(m, 2^(k - 1)) > 0) * 1
+      tp <- prob %*% contains
+      sc <- matrix(0, length(J), 2^q - 1)
+      for (i in seq_along(J)) {
+        ks <- which(tp[i, ] >= 0.5)
+        if (!length(ks)) ks <- which.max(tp[i, ])
+        sc[i, sum(2^(ks - 1))] <- 1
+      }
+      sc
+    },
+    permutation = {
+      if (!is.null(seed)) set.seed(seed)
+      if (is.null(sd_floor)) sd_floor <- 1 / S
+      obs <- subset_from_freq(freq, q, type)
+      sum1 <- sum2 <- matrix(0, length(J), 2^q - 1)
+      if (reference == "cells") {
+        for (r in seq_len(R)) {
+          ref <- subset_from_freq(pattern_freq(pattern_codes(N, J, p, q, sample.int(p * q)), q), q, type)
+          sum1 <- sum1 + ref
+          sum2 <- sum2 + ref^2
+        }
+      } else {
+        all_sp <- subset_from_freq(pattern_freq(pattern_codes(N, seq_len(p), p, q), q), q, type)
+        ref <- all_sp[sample.int(p, R, replace = TRUE), , drop = FALSE]
+        sum1 <- matrix(colSums(ref), length(J), 2^q - 1, byrow = TRUE)
+        sum2 <- matrix(colSums(ref^2), length(J), 2^q - 1, byrow = TRUE)
+      }
+      m <- sum1 / R
+      sdv <- sqrt(pmax(sum2 / R - m^2, 0) * R / max(R - 1, 1))
+      (obs - m) / pmax(sdv, sd_floor)
+    })
+  dimnames(score) <- dimnames(prob) <- list(pr, labs)
+  best <- apply(score, 1, which.max)
+  eq12 <- freq %*% pattern_map(q, "all")
+  out <- data.frame(predictor = pr, group = as.character(fit$group[J]), pip = unname(pip(fit)[J]),
+                    best_subset = labs[best], size = size[best],
+                    score = score[cbind(seq_along(pr), best)],
+                    prob = prob[cbind(seq_along(pr), best)],
+                    subset_pip = eq12[cbind(seq_along(pr), best)], stringsAsFactors = FALSE)
+  rownames(out) <- NULL
+  structure(out, score = score, prob = prob, method = method,
+            settings = if (method == "permutation") list(reference = reference, type = type, R = R) else NULL,
+            class = c("mvbash_subsets", "data.frame"))
+}
+
+#' @export
+print.mvbash_subsets <- function(x, digits = 3, ...) {
+  st <- attr(x, "settings")
+  how <- switch(attr(x, "method"),
+    map = "posterior mode of the support pattern",
+    bayes_factor = "largest posterior-to-prior odds",
+    median = "traits with conditional PIP >= 0.5",
+    permutation = sprintf("Algorithm 1, %s reference, \"%s\" subset PIP, %d permutations",
+                          st$reference, st$type, st$R))
+  cat("Best response subsets (", how, ")\n", sep = "")
+  df <- as.data.frame(unclass(x)[names(x)], stringsAsFactors = FALSE)
+  print(df, digits = digits, row.names = FALSE)
+  invisible(x)
+}

@@ -1,0 +1,217 @@
+# Reference implementation of one Gibbs sweep in plain R.
+#
+# This is written for clarity, not speed. It recomputes every residual from X and Y
+# directly (no running X'E), builds the group precision with Kronecker
+# products, and evaluates the conditional indicator updates through the full
+# log-likelihood tr(E Omega E'). It draws random numbers in exactly the same
+# order as src/mvbash_kernels.cpp. From the same seed, one sweep of each must
+# therefore agree to rounding error; tests/testthat/test-reference.R checks this.
+# It is not used by mvbash() itself.
+
+ref_logit <- function(p) log(p) - log1p(-p)
+
+ref_bern <- function(lo) as.integer(stats::runif(1) < stats::plogis(lo))
+
+ref_gauss <- function(P, h) {
+  U <- chol(P)
+  y <- backsolve(U, h, transpose = TRUE)
+  list(U = U, mean = backsolve(U, y), quad = sum(y^2), logdet = 2 * sum(log(diag(U))))
+}
+
+ref_lml <- function(g) 0.5 * g$quad - 0.5 * g$logdet
+
+ref_draw <- function(g) g$mean + backsolve(g$U, stats::rnorm(nrow(g$U)))
+
+# Full Gaussian log-likelihood of Y given B and Sigma (up to a constant).
+ref_loglik_B <- function(X, Y, B, Omega) {
+  E <- Y - X %*% B
+  -0.5 * sum((E %*% Omega) * E)
+}
+
+# x_S' (Y - X_{-S} B_{-S}) for a set of rows S.
+ref_partial_resid <- function(X, Y, B, S) {
+  crossprod(X[, S, drop = FALSE], Y - X[, -S, drop = FALSE] %*% B[-S, , drop = FALSE])
+}
+
+# Joint precision and linear term of vec_row(b_S) given Z_S (section 4.3).
+ref_group_system <- function(X, Y, B, S, ZS, Omega, s2) {
+  m <- length(S)
+  RS <- ref_partial_resid(X, Y, B, S)
+  zv <- as.vector(t(ZS))
+  P <- kronecker(crossprod(X[, S, drop = FALSE]), Omega) * outer(zv, zv) +
+    kronecker(diag(m), Omega / s2)
+  h <- zv * as.vector(t(RS %*% Omega))
+  ref_gauss(P, h)
+}
+
+# `variant` re-introduces the errors of the published supplement / original code
+# so that the tests can show the Geweke test detects them (negative controls):
+# "supp_b" draws b_j from equation (S1.2) and "folded_chi" draws the probit
+# latent variables from a folded instead of a truncated normal.
+ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "conditional"),
+                      max_block = 400L, variant = c("exact", "supp_b", "folded_chi")) {
+  sampler <- match.arg(sampler)
+  variant <- match.arg(variant)
+  Sig <- st$Sigma
+  # Row draw of b_j given z_j: exact (section 4.1) or equation (S1.2).
+  draw_row <- function(z, r, cj, Om, s2) {
+    if (variant != "supp_b") {
+      return(ref_draw(ref_gauss(cj * Om * outer(z, z) + Om / s2, z * as.numeric(Om %*% r))))
+    }
+    f <- (1 / (1 + cj * s2))^(z / 2)
+    V <- s2 * outer(f, f) * Sig
+    as.numeric(z * r / (cj + 1 / s2) + crossprod(chol(V), stats::rnorm(length(z))))
+  }
+  n <- nrow(X)
+  p <- ncol(X)
+  q <- ncol(Y)
+  G <- max(group0) + 1L
+  members <- lapply(seq_len(G), function(k) which(group0 == k - 1L))
+  single <- lengths(members) == 1
+  b <- st$b
+  B <- st$B
+  Om <- st$Omega
+  s2 <- st$s2
+  alpha <- st$alpha
+  gamma <- st$gamma
+  omega <- st$omega
+
+  if (sampler == "collapsed") {
+    lml0 <- -0.5 * (as.numeric(determinant(Om)$modulus) - q * log(s2))
+    Uprior <- chol(Om / s2)
+    for (k in seq_len(G)) {
+      if (single[k]) next
+      S <- members[[k]]
+      m <- length(S)
+      ZS <- omega[S, , drop = FALSE] * gamma[S]
+      if (m * q > max_block) {
+        Bon <- ZS * b[S, , drop = FALSE]
+        B1 <- B; B1[S, ] <- Bon
+        B0 <- B; B0[S, ] <- 0
+        lo <- ref_logit(st$pi_alpha) + ref_loglik_B(X, Y, B1, Om) - ref_loglik_B(X, Y, B0, Om)
+        alpha[k] <- ref_bern(lo)
+        B[S, ] <- alpha[k] * Bon
+        next
+      }
+      g <- ref_group_system(X, Y, B, S, ZS, Om, s2)
+      alpha[k] <- ref_bern(ref_logit(st$pi_alpha) + ref_lml(g) - m * lml0)
+      if (alpha[k] == 1) {
+        b[S, ] <- matrix(ref_draw(g), m, q, byrow = TRUE)
+        B[S, ] <- ZS * b[S, , drop = FALSE]
+      } else {
+        for (a in seq_len(m)) b[S[a], ] <- backsolve(Uprior, stats::rnorm(q))
+        B[S, ] <- 0
+      }
+    }
+    for (j in seq_len(p)) {
+      aj <- alpha[group0[j] + 1L]
+      r <- as.numeric(ref_partial_resid(X, Y, B, j))
+      cj <- sum(X[, j]^2)
+      sys <- function(z) ref_gauss(cj * Om * outer(z, z) + Om / s2, z * as.numeric(Om %*% r))
+      om <- omega[j, ]
+      if (aj == 0) {
+        gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
+        for (k in seq_len(q)) om[k] <- ref_bern(ref_logit(st$pi_omega))
+      } else {
+        gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]) + ref_lml(sys(om)) - lml0)
+        if (gamma[j] == 0) {
+          for (k in seq_len(q)) om[k] <- ref_bern(ref_logit(st$pi_omega))
+        } else {
+          for (k in seq_len(q)) {
+            z1 <- om; z1[k] <- 1
+            z0 <- om; z0[k] <- 0
+            om[k] <- ref_bern(ref_logit(st$pi_omega) + ref_lml(sys(z1)) - ref_lml(sys(z0)))
+          }
+        }
+      }
+      omega[j, ] <- om
+      z <- aj * gamma[j] * om
+      b[j, ] <- draw_row(z, r, cj, Om, s2)
+      B[j, ] <- z * b[j, ]
+    }
+  } else {
+    for (j in seq_len(p)) {
+      z <- alpha[group0[j] + 1L] * gamma[j] * omega[j, ]
+      r <- as.numeric(ref_partial_resid(X, Y, B, j))
+      cj <- sum(X[, j]^2)
+      b[j, ] <- draw_row(z, r, cj, Om, s2)
+      B[j, ] <- z * b[j, ]
+    }
+    for (k in seq_len(G)) {
+      if (single[k]) next
+      S <- members[[k]]
+      Bon <- omega[S, , drop = FALSE] * gamma[S] * b[S, , drop = FALSE]
+      B1 <- B; B1[S, ] <- Bon
+      B0 <- B; B0[S, ] <- 0
+      lo <- ref_logit(st$pi_alpha) + ref_loglik_B(X, Y, B1, Om) - ref_loglik_B(X, Y, B0, Om)
+      alpha[k] <- ref_bern(lo)
+      B[S, ] <- alpha[k] * Bon
+    }
+    for (j in seq_len(p)) {
+      Bon <- alpha[group0[j] + 1L] * omega[j, ] * b[j, ]
+      B1 <- B; B1[j, ] <- Bon
+      B0 <- B; B0[j, ] <- 0
+      lo <- ref_logit(st$pi_gamma[j]) + ref_loglik_B(X, Y, B1, Om) - ref_loglik_B(X, Y, B0, Om)
+      gamma[j] <- ref_bern(lo)
+      B[j, ] <- gamma[j] * Bon
+    }
+    for (j in seq_len(p)) {
+      ag <- alpha[group0[j] + 1L] * gamma[j]
+      for (k in seq_len(q)) {
+        B1 <- B; B1[j, k] <- ag * b[j, k]
+        B0 <- B; B0[j, k] <- 0
+        lo <- ref_logit(st$pi_omega) + ref_loglik_B(X, Y, B1, Om) - ref_loglik_B(X, Y, B0, Om)
+        omega[j, k] <- ref_bern(lo)
+        B[j, k] <- omega[j, k] * ag * b[j, k]
+      }
+    }
+  }
+
+  # s2 (section 4.5).
+  s2 <- 1 / stats::rgamma(1, pr$s2[1] + 0.5 * p * q,
+                          rate = pr$s2[2] + 0.5 * sum((b %*% Om) * b))
+  # Sigma (section 4.6), Bartlett decomposition of Omega ~ W(df, S^{-1}).
+  E <- Y - X %*% B
+  S <- pr$Sigma_scale + crossprod(E) + crossprod(b) / s2
+  S <- (S + t(S)) / 2
+  df <- pr$Sigma_df + n + p
+  L <- t(chol(solve(S)))
+  Am <- matrix(0, q, q)
+  for (i in seq_len(q)) Am[i, i] <- sqrt(stats::rchisq(1, df - (i - 1)))
+  for (jc in seq_len(q)) for (i in seq_len(q)) if (i > jc) Am[i, jc] <- stats::rnorm(1)
+  LA <- L %*% Am
+  Om <- LA %*% t(LA)
+  Om <- (Om + t(Om)) / 2
+  Sigma <- solve(Om)
+  Sigma <- (Sigma + t(Sigma)) / 2
+  # pi_alpha (section 4.7), singletons excluded.
+  nonsingle <- which(!single)
+  pi_alpha <- stats::rbeta(1, pr$pi_alpha[1] + sum(alpha[nonsingle]),
+                           pr$pi_alpha[2] + sum(1 - alpha[nonsingle]))
+  # Probit layer (section 4.8).
+  mu <- as.numeric(AMAT %*% st$d)
+  chi <- numeric(p)
+  for (j in seq_len(p)) {
+    if (variant == "folded_chi") {
+      x <- abs(stats::rnorm(1, mu[j]))
+      chi[j] <- if (gamma[j] == 1) x else -x
+      next
+    }
+    lu <- log(stats::runif(1))
+    t <- if (gamma[j] == 1) {
+      -stats::qnorm(lu + stats::pnorm(mu[j], log.p = TRUE), log.p = TRUE)
+    } else {
+      stats::qnorm(lu + stats::pnorm(-mu[j], log.p = TRUE), log.p = TRUE)
+    }
+    chi[j] <- mu[j] + t
+  }
+  P <- crossprod(AMAT) + diag(1 / pr$d_var, ncol(AMAT))
+  d <- ref_draw(ref_gauss(P, pr$d_mean / pr$d_var + as.numeric(crossprod(AMAT, chi))))
+  pi_gamma <- as.numeric(stats::pnorm(AMAT %*% d))
+  # pi_omega (section 4.9).
+  pi_omega <- stats::rbeta(1, pr$pi_omega[1] + sum(omega), pr$pi_omega[2] + sum(1 - omega))
+
+  list(b = b, B = B, W = crossprod(X, Y - X %*% B), Sigma = Sigma, Omega = Om, omega = omega,
+       alpha = alpha, gamma = gamma, d = d, chi = chi, pi_gamma = pi_gamma, s2 = s2,
+       pi_alpha = pi_alpha, pi_omega = pi_omega)
+}

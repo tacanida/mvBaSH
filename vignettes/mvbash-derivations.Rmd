@@ -1,0 +1,403 @@
+---
+title: "mvBaSH Gibbs sampler: model, full conditionals and corrections"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{mvBaSH Gibbs sampler: derivations and corrections}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+<!-- Generated from docs/derivations.md; edit that file and re-run tools/sync_vignette.py. -->
+
+This document records the model implemented in mvbash 2.0 and derives every
+full conditional of its two Gibbs samplers. It also lists where the
+implementation differs from the published supplementary material ("Gibbs
+Sampler", section 1) and from the original code (MBIVS 1.0), and why. Section
+numbers in the code comments (`src/mvbash_kernels.cpp`, `R/reference.R`) refer
+to section 4 below.
+
+References: **[M]** Canida, Ke, Chen, Ye and Ma (2025), *Multivariate Bayesian
+variable selection for multi-trait genetic fine mapping*, JRSS-C 74(2):331–351;
+**[S]** its supplementary material; **[KM]** Kuo and Mallick (1998);
+**[vDP]** van Dyk and Park (2008), *Partially collapsed Gibbs samplers*, JASA
+103:790–796; **[AC]** Albert and Chib (1993); **[N]** Newton et al. (2004).
+
+---
+
+## 1. Notation
+
+| Symbol | Code | Dimension | Meaning |
+|---|---|---|---|
+| $n, p, q, G$ | `n`, `p`, `q`, `G` | | samples, predictors, traits, groups |
+| $Y$, $X$ | `Y`, `X` | $n\times q$, $n\times p$ | centred traits; centred (and by default unit-variance) predictors |
+| $x_j$, $c_j = x_j^\top x_j$ | `X[, j]`, `XtX[j, j]` | | predictor $j$ (we index predictors by $j$ and write $g(j)$ for its group) |
+| $b$, $b_j$ | `b` | $p\times q$, $q$ | effect sizes; $b_j$ is row $j$ as a column vector |
+| $Z$, $z_j$ | `B != 0` | $p\times q$ | $z_{jk}=\alpha_{g(j)}\gamma_j\omega_{jk}$; $D_j=\mathrm{diag}(z_j)$ |
+| $B = Z\odot b$ | `B` | $p\times q$ | coefficients |
+| $\alpha_g,\gamma_j,\omega_{jk}$ | `alpha`, `gamma`, `omega` | | group, predictor, predictor-by-trait indicators |
+| $\pi^{(\alpha)},\pi^{(\gamma)}_j,\pi^{(\omega)}$ | `pi_alpha`, `pi_gamma`, `pi_omega` | | inclusion probabilities (shared, see §2) |
+| $d=(d_0,d_1)$, $\xi_j$, $A_j$ | `d`, `chi`, `A` | | probit coefficients, latent variables, annotation |
+| $s^2$ | `s2` (`bsigma` in 1.0) | | slab scale |
+| $\Sigma$, $\Omega=\Sigma^{-1}$ | `Sigma`, `Omega` | $q\times q$ | residual covariance and precision |
+| $E = Y - XB$, $W = X^\top E$ | `W` | $n\times q$, $p\times q$ | residuals and their cross-product with $X$ |
+| $R_S = X_S^\top(Y - X_{-S}B_{-S})$ | | $|S|\times q$ | partial residual cross-products of rows $S$ |
+
+## 2. Model
+
+$$
+\begin{aligned}
+Y &\sim MN_{n\times q}(XB,\ I_n\otimes\Sigma), \qquad B = Z\odot b,\qquad z_{jk}=\alpha_{g(j)}\,\gamma_j\,\omega_{jk},\\
+b_j &\overset{iid}{\sim} N_q(0,\ s^2\Sigma),\qquad s^2\sim IG(a_s, b_s),\qquad \Sigma\sim IW(\nu_0,\Psi),\\
+\alpha_g &\sim Ber(\pi^{(\alpha)}),\quad \gamma_j\sim Ber(\pi^{(\gamma)}_j),\quad \omega_{jk}\sim Ber(\pi^{(\omega)}),\\
+\pi^{(\alpha)} &\sim Beta(a_\alpha,b_\alpha),\quad \Phi^{-1}(\pi^{(\gamma)}_j) = d_0 + d_1A_j,\quad d\sim N(m_d,\mathrm{diag}(v_d)),\quad \pi^{(\omega)}\sim Beta(a_\omega,b_\omega).
+\end{aligned}
+$$
+
+**The inclusion probabilities are shared.** [M] eq. (8) and [S1.4] write
+$\pi^{(\gamma)}_g$ and $\pi^{(\omega)}_{gj}$, which suggests one probability per
+group and one per predictor. The original code and this package instead use
+one $\pi^{(\alpha)}$ for all groups and one $\pi^{(\omega)}$ for all
+predictor-trait pairs. $\pi^{(\gamma)}_j$ depends on $j$ only through its
+annotation $A_j$, via the probit model of [M] eq. (9). Without annotations,
+$\pi^{(\gamma)}=\Phi(d_0)$ is shared too. The Beta updates in §4.7 and §4.9
+therefore pool all groups and all pairs.
+
+**Singletons.** Following [M] Remark 7, a group with one predictor has
+$\alpha_g\equiv 1$, so its predictor is selected by $\gamma_j$ alone.
+Singletons do not enter the update of $\pi^{(\alpha)}$. Version 1.0 forced
+them to 1 but still counted them, which biased $\pi^{(\alpha)}$ upwards.
+
+**Defaults.** $a_s=1$, $b_s=0.1$ ($X$ standardized); $Beta(1,1)$ for both
+probabilities; $m_d=(0,\mu_d)$ with $\mu_d=0$; $v_d=(5,5)$; $\nu_0=q$,
+$\Psi=I_q$ as in [M]. $a_s=b_s=0$ gives the improper prior
+$p(s^2)\propto 1/s^2$ of version 1.0. [M] uses $IG(1,\nu)$ with $\nu$ chosen
+by Monte Carlo EM, which is available as `mcem_nu()`. See §7 for why this
+choice matters.
+
+## 3. Joint posterior
+
+$$
+\begin{aligned}
+p(\cdot\mid Y) \propto{}& |\Sigma|^{-n/2}\exp\{-\tfrac12\mathrm{tr}(\Omega E^\top E)\}
+\times \prod_{j=1}^p (s^2)^{-q/2}|\Sigma|^{-1/2}\exp\{-\tfrac1{2s^2}b_j^\top\Omega b_j\}\\
+&\times (s^2)^{-a_s-1}e^{-b_s/s^2}\times|\Sigma|^{-(\nu_0+q+1)/2}e^{-\frac12\mathrm{tr}(\Psi\Omega)}
+\times \prod_g (\pi^{(\alpha)})^{\alpha_g}(1-\pi^{(\alpha)})^{1-\alpha_g}\\
+&\times\prod_j (\pi^{(\gamma)}_j)^{\gamma_j}(1-\pi^{(\gamma)}_j)^{1-\gamma_j}
+\times\prod_{j,k}(\pi^{(\omega)})^{\omega_{jk}}(1-\pi^{(\omega)})^{1-\omega_{jk}}\times p(\pi^{(\alpha)})\,p(d)\,p(\pi^{(\omega)}).
+\end{aligned}
+$$
+
+[S1.1] writes the prior of $b_{gj}$ with the factor $s^{-1}$. Since $b_j$ is
+$q$-dimensional with covariance $s^2\Sigma$, the factor is $s^{-q}$, which is
+what the $s^2$ update [S1.3] (shape $pq/2$) implicitly uses.
+
+## 4. Full conditionals
+
+### 4.1 Effect row $b_j$ (both samplers)
+
+Fix everything except $b_j$. Let $r_j = x_j^\top R_{(j)}$ with
+$R_{(j)} = Y - X_{-j}B_{-j}$, so that $E = R_{(j)} - x_j(D_jb_j)^\top$. Then
+
+$$
+-\tfrac12\mathrm{tr}(\Omega E^\top E) = \text{const} - \tfrac12 c_j\, b_j^\top D_j\Omega D_j b_j + b_j^\top D_j\Omega r_j,
+$$
+
+and adding the prior term $-\frac1{2s^2}b_j^\top\Omega b_j$ gives
+
+$$
+\boxed{\,b_j\mid\text{rest}\sim N_q\!\left(P_j^{-1}h_j,\ P_j^{-1}\right),\qquad
+P_j = c_j\,\Omega\odot(z_jz_j^\top) + \Omega/s^2,\qquad h_j = z_j\odot(\Omega r_j).\,}
+$$
+
+In code, $r_j = W_j^\top + c_jB_j^\top$, because $W_j = x_j^\top E = r_j - c_jB_j$.
+
+**Comparison with [S1.2].** [S1.2] gives the mean
+$M_{j,k}=z_{jk}(c_j+s^{-2})^{-1}x_j^\top R_{(j),k}$ and covariance
+$\Sigma_{j,kk'} = (1+c_js^2)^{-(z_{jk}+z_{jk'})/2}s^2\Sigma_{kk'}$, that is
+$s^2 F\Sigma F$ with $F=\mathrm{diag}((1+c_js^2)^{-z_{jk}/2})$. The two agree
+when $z_j$ is all ones ($P_j=(c_j+s^{-2})\Omega$) or all zeros, or when
+$\Sigma$ is diagonal. They differ whenever some but not all traits are
+selected and the traits are correlated, which is exactly the case the method
+is built for:
+
+* **The mean ignores the residuals of the other traits.** For a selected
+  trait $k$ the exact linear term is $(\Omega r_j)_k=\sum_{k'}\Omega_{kk'}x_j^\top R_{(j),k'}$.
+  It borrows strength from the residuals of all traits, as in seemingly
+  unrelated regressions. [S1.2] uses $x_j^\top R_{(j),k}$ only.
+* **The precision of a selected trait is too small.** The likelihood
+  contributes $c_j\Omega_{kk}$, not $c_j/\Sigma_{kk}$. Note that
+  $\Omega_{kk}\ge 1/\Sigma_{kk}$, with equality only when $k$ is uncorrelated
+  with the other traits.
+* **Unselected traits get the wrong prior conditional.** An unselected trait
+  ($z_{jk}=0$) is not in the likelihood. Its conditional is the prior
+  conditional given the selected components,
+  $N(\Sigma_{k,S}\Sigma_{S,S}^{-1}b_{j,S},\ s^2\Sigma_{k\cdot S})$. [S1.2]
+  uses the marginal prior $N(0, s^2\Sigma_{kk})$.
+
+Numerical example ($n=200$, $q=3$, $s^2=0.5$, correlations 0.7/0.4/0.6,
+$z_j=(1,0,1)$):
+
+| | exact | [S1.2] |
+|---|---|---|
+| variances | 0.0029, 0.195, 0.0037 | 0.0058, 0.500, 0.0058 |
+| means | −0.074, −0.029, 0.030 | −0.021, 0, 0.075 |
+
+The exact form was verified against finite-difference Hessians and gradients
+of the log full conditional (`tests/testthat/test-conditionals.R`). The Geweke
+test in §6 detects the [S1.2] version with $|z|>7$.
+
+**Version 1.0** sampled all rows at once, with mean
+$Z\odot[(X^\top X+s^{-2}I)^{-1}X^\top Y]$ and the block-diagonal [S1.2]
+covariance. The mean is a ridge fit on *all* predictors that ignores the
+current $B_{-j}$, so it is not the full conditional of anything in the model.
+With LD the block-diagonal covariance is also inconsistent with that mean.
+Building and factorizing the dense $pq\times pq$ matrix cost $O(p^3q^3)$ per
+iteration.
+
+### 4.2 Collapsed predictor step: $(\gamma_j,\omega_{j\cdot})$ with $b_j$ integrated out
+
+Integrating $b_j$ out of the expression in §4.1 against its prior
+$N(0,s^2\Sigma)$ gives
+
+$$
+p(Y\mid z_j,\ \text{rest}\setminus b_j) = C\cdot |P_j|^{-1/2}\exp\{\tfrac12 h_j^\top P_j^{-1}h_j\},
+$$
+
+where $C$ does not depend on $z_j$ (it contains $|s^2\Sigma|^{-1/2}$ and the
+residual term). So with
+$\ell_j(z) = \frac12 h_j(z)^\top P_j(z)^{-1}h_j(z) - \frac12\log|P_j(z)|$ and
+$\ell_j(0) = -\frac12\log|\Omega/s^2|$:
+
+$$
+\mathrm{logit}\,P(\gamma_j=1\mid\cdot) = \mathrm{logit}\,\pi^{(\gamma)}_j + \ell_j(\alpha_{g(j)}\omega_j) - \ell_j(0),
+$$
+
+$$
+\mathrm{logit}\,P(\omega_{jk}=1\mid\cdot) = \mathrm{logit}\,\pi^{(\omega)} + \ell_j(z^{k\to1}) - \ell_j(z^{k\to0}),\qquad z = \alpha_{g(j)}\gamma_j\omega_j.
+$$
+
+The code computes $\ell_j$ from one $q\times q$ Cholesky factor $P=U^\top U$:
+$y=U^{-\top}h$, $\ell = \frac12\|y\|^2 - \sum\log U_{kk}$. If
+$\alpha_{g(j)}\gamma_j=0$, $\omega_{jk}$ does not enter the likelihood and is
+drawn from its prior. The step ends by drawing $b_j$ from §4.1 under the new
+$z_j$. `block_lml_cpp()` is checked against the exact Gaussian marginal of
+$\mathrm{vec}(Y)$ in the tests.
+
+### 4.3 Collapsed group step: $(\alpha_g, b_S)$ for a group $S$
+
+For a group with rows $S$ ($m=|S|$), stack $v=\mathrm{vec}_{row}(b_S)$ (entry
+$aq+k$ is predictor $S_a$, trait $k$) and $\zeta=\mathrm{vec}_{row}(Z_S)$ with
+$Z_S$ evaluated at $\alpha_g=1$. Since
+$E = (Y-X_{-S}B_{-S}) - X_S(Z_S\odot b_S)$, the same argument as in §4.1 gives
+
+$$
+P_S = (X_S^\top X_S\otimes\Omega)\odot(\zeta\zeta^\top) + I_m\otimes\Omega/s^2,\qquad
+h_S = \zeta\odot\mathrm{vec}_{row}(R_S\Omega),\qquad R_S = W_S + X_S^\top X_SB_S.
+$$
+
+Then
+$\mathrm{logit}\,P(\alpha_g=1\mid\cdot) = \mathrm{logit}\,\pi^{(\alpha)} + \ell_S(\zeta) - m\,\ell_j(0)$.
+Given $\alpha_g=1$, $v\sim N(P_S^{-1}h_S,P_S^{-1})$ is drawn from the same
+factorization. Given $\alpha_g=0$, the rows are drawn from the prior. The cost
+is $O((mq)^3)$, so groups with $mq>$ `max_block` (default 400) use the
+conditional update of §4.4 instead.
+
+### 4.4 Indicators given $b$ (conditional sampler; group fallback)
+
+If rows $S$ of $B$ move by $\Delta$, then $E\to E-X_S\Delta$ and
+
+$$
+\ell(B+\Delta)-\ell(B) = \mathrm{tr}(\Omega\Delta^\top W_S) - \tfrac12\mathrm{tr}(\Omega\Delta^\top X_S^\top X_S\Delta).
+$$
+
+Each indicator is drawn by comparing its "on" and "off" values
+$B^{(1)}, B^{(0)}$:
+$\mathrm{logit}\,P(\cdot=1) = \mathrm{logit}\,\pi + [\ell(B^{(1)})-\ell(B)] - [\ell(B^{(0)})-\ell(B)]$.
+For $\omega_{jk}$ this reduces to a scalar $\delta$ in cell $(j,k)$:
+$\delta(W_j\Omega)_k - \frac12c_j\Omega_{kk}\delta^2$.
+
+[S1.7] writes the $\omega$ odds with $\Sigma^{-1}_{kk}$ ("the $k$th diagonal
+element of $\Sigma$") and column $k$ of the residual only. The correct
+expression uses $\Omega_{kk}$ and the cross-trait term
+$\sum_{k'}\Omega_{kk'}W_{jk'}$. Version 1.0 computed the full trace with
+$\Omega$, so its code was correct here, unlike [S1.7]. [S1.5]–[S1.6] are
+correct.
+
+### 4.5 Slab scale $s^2$
+
+$$
+s^2\mid\cdot\sim IG\!\left(a_s+\tfrac{pq}2,\ b_s+\tfrac12\mathrm{tr}(b\,\Omega\, b^\top)\right).
+$$
+
+All $p$ rows of $b$ enter, including those with $z_j=0$, because the prior is
+on $b$ and not on $B$.
+
+### 4.6 Residual covariance $\Sigma$
+
+Collecting the powers of $|\Sigma|$ ($n$ from the likelihood, $p$ from the
+prior of $b$, $\nu_0+q+1$ from the prior):
+
+$$
+\Sigma\mid\cdot\sim IW\!\left(\nu_0+n+p,\ \Psi + E^\top E + s^{-2}b^\top b\right).
+$$
+
+[S1.8] writes $s^2B^\top B$ for the last term. The prior is on $b$ with
+covariance $s^2\Sigma$, so the term is $s^{-2}b^\top b$; version 1.0 had this
+right. The code computes $E^\top E = Y^\top Y - (X^\top Y)^\top B - B^\top W$
+and draws $\Omega\sim\mathcal W(\nu, S^{-1})$ by the Bartlett decomposition.
+
+### 4.7 $\pi^{(\alpha)}$
+
+$Beta(a_\alpha + \sum_{g\in\mathcal G}\alpha_g,\ b_\alpha+\sum_{g\in\mathcal G}(1-\alpha_g))$,
+with $\mathcal G$ the non-singleton groups.
+
+### 4.8 Probit layer for $\pi^{(\gamma)}$ [AC]
+
+Introduce $\xi_j\sim N(\mu_j,1)$ with $\mu_j=d_0+d_1A_j$, $\gamma_j=1(\xi_j>0)$. Then:
+
+* $\xi_j\mid\gamma_j=1\sim N(\mu_j,1)$ truncated to $(0,\infty)$, and
+  $\xi_j\mid\gamma_j=0$ truncated to $(-\infty,0)$. These are drawn by the
+  inverse CDF on the log scale,
+  $t = -\Phi^{-1}(\log u + \log\Phi(\mu_j))$ for $\gamma_j=1$ and
+  $t=\Phi^{-1}(\log u+\log\Phi(-\mu_j))$ for $\gamma_j=0$, with $\xi_j=\mu_j+t$;
+  this is stable for any $\mu_j$.
+* $d\mid\xi\sim N(\Lambda^{-1}(V_d^{-1}m_d + \mathbf A^\top\xi),\ \Lambda^{-1})$
+  with $\Lambda = V_d^{-1}+\mathbf A^\top\mathbf A$ and $\mathbf A=[\mathbf 1, A]$.
+* $\pi^{(\gamma)}_j=\Phi(d_0+d_1A_j)$.
+
+[S] writes $\mathbf A = [\vec 0, \vec A]$ and $\Sigma_dM_d$. The first column
+must be ones (the intercept), and the prior mean enters as $\Sigma_d^{-1}M_d$.
+**Version 1.0 drew $\xi_j$ as $\pm|N(\mu_j,1)|$**, a folded normal. That
+equals the truncated normal only when $\mu_j=0$, so $d$ and $\pi^{(\gamma)}$
+were biased. The Geweke test in §6 detects the folded version.
+
+### 4.9 $\pi^{(\omega)}$
+
+$Beta(a_\omega+\sum_{j,k}\omega_{jk},\ b_\omega+\sum_{j,k}(1-\omega_{jk}))$.
+
+### 4.10 Sweep order and validity
+
+Both samplers run the selection block (below), then $s^2$, $\Sigma$,
+$\pi^{(\alpha)}$, $(\xi,d,\pi^{(\gamma)})$ and $\pi^{(\omega)}$.
+
+* **Conditional sampler [KM].** The selection block is: $b_j$ for
+  $j=1..p$ (§4.1); $\alpha_g$ for non-singleton groups, then every $\gamma_j$,
+  then every $\omega_{jk}$, each given $b$ (§4.4). This is the scheme of [S].
+* **Collapsed sampler [vDP].** For each non-singleton group,
+  $(\alpha_g,b_S)$ is drawn as a block from
+  $p(\alpha_g\mid\cdot\setminus b_S)\,p(b_S\mid\alpha_g,\cdot)$ (§4.3). Then,
+  for each predictor, $\gamma_j$ and $\omega_{j1},\dots,\omega_{jq}$ are drawn
+  from their conditionals with $b_j$ integrated out (§4.2), followed by $b_j$
+  given everything (§4.1).
+
+  The predictor step is valid because the steps on $(\gamma_j,\omega_{j\cdot})$
+  form a Gibbs sampler on $p(\gamma_j,\omega_{j\cdot}\mid\cdot\setminus b_j)$.
+  Nothing in between conditions on $b_j$, and the step ends with an exact
+  draw of $b_j$. Each block therefore leaves the posterior invariant
+  ([vDP], "marginalize, permute, trim").
+
+## 5. Computation on sufficient statistics
+
+After forming $X^\top X$, $X^\top Y$ and $Y^\top Y$ once, the sampler never
+touches $X$ again. It keeps $W=X^\top(Y-XB)$ up to date: when rows $S$ of $B$
+change by $\Delta$, $W\leftarrow W - X^\top X_{\cdot S}\Delta$, which costs
+$O(p|S|q)$. Every quantity above comes from $W$, $X^\top X$ and $\Omega$:
+
+* $r_j$ and $R_S$
+* indicator log-odds, at $O(q)$ for $\omega$ (conditional), $O(q^2)$ for
+  $\gamma$, and $O(q^3)$ per evaluation when collapsed
+* $E^\top E$
+
+$W$ is recomputed from scratch every `refresh` iterations to remove floating
+point drift. Version 1.0 recomputed $X(Z\odot b)$, at $O(npq)$, for every
+indicator, which is $O(np^2q^2)$ per iteration for $\omega$ alone.
+
+Measured per-iteration times (`legacy/sim/benchmark_speed.R`):
+
+| n | p | q | v1.0 | collapsed | conditional |
+|---|---|---|---|---|---|
+| 500 | 100 | 4 | 64 ms | 1.3 ms (48×) | 0.7 ms (88×) |
+| 500 | 100 | 8 | 201 ms | 2.8 ms (72×) | 1.2 ms (168×) |
+| 300 | 500 | 4 | 1450 ms | 6.3 ms (230×) | 3.5 ms (417×) |
+
+## 6. Verification (`tests/testthat`)
+
+1. **C++ = R reference.** `R/reference.R` implements one sweep directly: it
+   recomputes residuals from $X$ and $Y$, builds group precisions with
+   Kronecker products, and uses full log-likelihoods for the conditional
+   indicator updates. It draws random numbers in exactly the order used by
+   the C++ code. From the same seed the two agree to $10^{-13}$ over chained
+   sweeps, for both samplers and the large-group fallback.
+2. **Brute force.**
+   * $P_j$ and $h_j$ (§4.1) match finite-difference Hessians and gradients of
+     the log full conditional.
+   * The collapsed marginal (§4.2–4.3) matches the exact Gaussian density of
+     $\mathrm{vec}(Y)$.
+   * The probit latent variables have the truncated-normal mean.
+3. **Geweke (2004) joint-distribution test** of the full sweep, with a
+   correlated $\Sigma$ prior and test functions that include cross-trait
+   products of $b$. The collapsed sampler passes (max $|z|\approx1.3$ for 16
+   statistics). Two negative controls fail:
+   * the [S1.2] $b$ update ($|z|$ up to 7.6, in $s^2$, $\Sigma_{12}$ and $b_{12}^2$)
+   * the folded-normal probit draws ($|z|$ up to 6.8, in $d_0$ and $d_1$)
+
+   This shows the test has power against both errors.
+4. **Sampler agreement.** The conditional sampler mixes too slowly in the
+   joint Geweke chain for a sharp test. Its posterior agrees with the
+   collapsed sampler's on fixed data (1.6M draws each, all $|z|<1.7$).
+
+## 7. Sensitivity to the $s^2$ prior
+
+The posterior of $s^2$ is informed only by the currently selected effects,
+since the others are drawn from the prior. It is therefore strongly tied to
+its prior, and through it so is the model size. A small $s^2$ makes the slab
+narrow enough for many small effects to enter.
+
+On paper Scenario III ($q=4$, true $s^2=0.05$ on the genotype scale):
+
+| prior on $s^2$ | $E[s^2\mid Y]$ | model size | max non-causal PIP | SNP AUC |
+|---|---|---|---|---|
+| $1/s^2$ (v1.0) | 0.005 | 42 | 0.85 | 0.994 |
+| $IG(1, 0.01)$ | 0.006 | 42 | 0.82 | 0.994 |
+| $IG(1, 0.1)$ (default) | 0.028 | 16 | 0.38 | 1.000 |
+| $IG(1, 0.5)$ | 0.175 | 6.5 | 0.12 | 0.996 |
+
+The true model has 10 nonzero coefficients. The paper's remedy is Monte Carlo
+EM for $\nu$ in $IG(1,\nu)$: $\nu^{(m)}=1/E_{\nu^{(m-1)}}[s^{-2}\mid Y]$
+(`mcem_nu()`).
+
+## 8. Posterior inference
+
+* **PIP** ([M] eq. 10): $P(\bigcup_k\{\beta_{jk}\neq0\}\mid Y)$. **Trait
+  PIP:** $P(\beta_{jk}\ne0\mid Y)$. **Group PIP:** at least one coefficient in
+  the group is nonzero. The individual indicators are not identified when
+  their product is zero ([M] Remark 5), so all PIPs use
+  $z_{jk}=1(B_{jk}\ne0)$.
+* **BFDR** ([M] eq. 11, [N]): select the largest set of top-ranked predictors
+  with $\mathrm{mean}(1-PIP)\le\alpha$. Version 1.0 picked the grid threshold
+  whose BFDR was *closest* to $\alpha$, which can exceed it.
+* **Subset PIP** ([M] eq. 12): $P(\beta_{jk}\ne0\ \forall k\in M\mid Y)$.
+* **Best subset.** `best_subset()` offers `"map"` (posterior mode of the
+  support pattern, the Bayes rule for exact recovery; default),
+  `"bayes_factor"`, `"median"`, and `"permutation"` (Algorithm 1 of [M], with
+  the manuscript's cell permutation or the authors' original row-resampling
+  reference). See `legacy/sim/benchmark_subsets.md` for the comparison.
+
+## 9. Differences from [S] and from version 1.0
+
+| Item | [S] | v1.0 code | v2.0 |
+|---|---|---|---|
+| $b_j$ mean | misses $\Omega_{kk'}$ cross-trait residual terms | ridge on all of $X$, masked by $Z$; ignores $B_{-j}$ | exact (§4.1) |
+| $b_j$ covariance | $s^2F\Sigma F$ | same, as dense block-diagonal $pq\times pq$ | $P_j^{-1}$ (§4.1) |
+| $\omega$ odds | $\Sigma_{kk}^{-1}$, column $k$ only | full $\Omega$ (correct) | full $\Omega$ |
+| prior factor of $b_j$ | $s^{-1}$ | — | $s^{-q}$ |
+| $\Sigma$ scale | $s^2B^\top B$ | $s^{-2}b^\top b$ (correct) | $s^{-2}b^\top b$ |
+| probit $\xi$ | truncated normal | folded normal | truncated normal (log-scale inverse CDF) |
+| probit design / mean | $[\vec0,\vec A]$, $\Sigma_dM_d$ | correct for $\mu_d=0$ | $[\mathbf1,A]$, $V_d^{-1}m_d$, any $\mu_d$ |
+| $\pi^{(\gamma)},\pi^{(\omega)}$ | per group / per predictor | shared | shared (documented) |
+| $s^2$ prior | $IG(1,\nu)$ + MCEM | $1/s^2$ | $IG(1,0.1)$; $1/s^2$ and `mcem_nu()` available |
+| singletons in $\pi^{(\alpha)}$ | — | forced to 1 but counted | excluded |
+| group labels | — | must be $1..G$, sorted, contiguous | any labels |
+| Bernoulli draws | — | $\pi/(\pi+(1-\pi)e^{x})$ | log-odds with `plogis` |
+| BFDR | — | closest to $\alpha$ | largest set with BFDR $\le\alpha$ |
+| sampler | conditional [KM] | conditional, $O(np^2q^2)$ | collapsed (default) or conditional, $n$-free |
