@@ -839,7 +839,12 @@ None was included. The grid code is kept, unmerged, in
   least the level. With `"marginal"` the core is
   $\{k:P(z_{jk}=1\mid z_j\ne\emptyset)\ge\text{level}\}$ and the possible
   traits $\{k:P(\cdot)>1-\text{level}\}$. See
-  `legacy/sim/benchmark_credible.md`.
+  `legacy/sim/benchmark_credible.md`. With `"bfdr"` the core is the
+  largest set of top-ranked predictor-trait pairs, over all predictors
+  shown, whose mean of $1-P(\beta_{jk}\ne0\mid Y)$ is at most
+  $1-\text{level}$ (the BFDR rule above applied to trait PIPs), and a trait
+  is excluded when it is in the largest bottom-ranked set whose mean trait
+  PIP is at most $1-\text{level}$.
 
 ## 9. Differences from [S] and from version 1.0
 

@@ -161,3 +161,35 @@ test_that("credible_subset returns nested, valid credible sets", {
   expect_output(print(credible_subset(f, predictors = pr)), "credible response subsets")
   expect_error(credible_subset(f, level = 0.4, predictors = pr), "level")
 })
+
+test_that("credible_subset method bfdr applies the BFDR rule to trait PIPs", {
+  f <- fit_small()$fit
+  pr <- f$predictor_names[order(pip(f), decreasing = TRUE)[1:6]]
+  for (lev in c(0.8, 0.95)) {
+    cb <- credible_subset(f, level = lev, predictors = pr, method = "bfdr")
+    cp <- attr(cb, "cell_prob")
+    # Unconditional trait PIPs: conditional ones times the predictor's inclusion probability.
+    ex <- subset_pip(f, predictors = pr, type = "exact")
+    expect_equal(unname(cp), unname(attr(cb, "trait_prob") * rowSums(ex)), tolerance = 1e-12)
+    core <- attr(cb, "core")
+    poss <- attr(cb, "possible")
+    expect_true(all(!core | poss))
+    # The core is the top of the ranking, with average null probability <= 1 - level,
+    # and adding the next pair would break the bound.
+    thr <- bfdr(as.vector(cp), 1 - lev)
+    expect_equal(as.vector(core), as.vector(cp) >= thr)
+    if (any(core)) expect_lte(mean(1 - cp[core]), 1 - lev + 1e-12)
+    if (any(!core)) expect_gt(mean(1 - c(cp[core], max(cp[!core]))), 1 - lev - 1e-12)
+    # Exclusions: bottom of the ranking with average trait PIP <= 1 - level.
+    excl <- !poss
+    if (any(excl)) expect_lte(mean(cp[excl]), 1 - lev + 1e-12)
+    expect_equal(unname(attr(cb, "bfdr")[["core"]]),
+                 if (any(core)) mean(1 - cp[core]) else 0, tolerance = 1e-12)
+    expect_null(cb$n_patterns)
+  }
+  # The BFDR core contains the per-pair core at the same level.
+  expect_true(all(attr(credible_subset(f, predictors = pr, method = "bfdr"), "core") >=
+                  (attr(credible_subset(f, predictors = pr, method = "marginal"), "trait_prob") *
+                     rowSums(subset_pip(f, predictors = pr, type = "exact")) >= 0.95)))
+  expect_output(print(credible_subset(f, predictors = pr, method = "bfdr")), "Bayesian FDR")
+})

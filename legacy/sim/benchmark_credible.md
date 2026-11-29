@@ -71,10 +71,39 @@ Unless stated, numbers are for the 4363 causal SNPs selected at BFDR 5%,
    draws. At q = 4 with Rao–Blackwellisation, the same band covers 92%.
    Credible sets of unselected SNPs should not be trusted at q > 4.
 
+10. **The BFDR core (`method = "bfdr"`, added later) uses the error budget
+    that the per-trait core leaves unused.** It ranks the trait PIPs of all
+    selected SNPs, false positives included (152 of 4515 SNPs), and keeps
+    the largest top set with mean null probability ≤ 1 − level:
+
+    | level | per-trait core: true traits found | false among core | BFDR core: true traits found | false among core (pooled) | mean per-dataset FDP |
+    |---|---|---|---|---|---|
+    | 0.80 | 64.2% | 3.7% | 81.8% | 21.2% | 18.3% |
+    | 0.90 | 57.4% | 1.9% | 70.9% | 10.1% | 7.9% |
+    | 0.95 | 52.2% | 1.0% | 62.2% | 4.8% | 3.7% |
+
+    At level 0.95 it finds 10 points more true traits (a fifth more), at the
+    nominal 5% false-call rate. The gain is in the middle signal range:
+    traits with z of 1–2 go from 17% to 32%, and z of 2–3 from 51% to 70%.
+    `"size_trait"` finds 65.1% but overshoots slightly (6.4% false at 0.95,
+    12.4% at 0.9). Its exclusions behave like the marginal ones: 4.0% of null
+    cells are ruled out, and 3.1% of the excluded cells are true.
+11. **The core is close to the best possible for one locus**
+    (`oracle_core.md`). Ranked by the fitted trait probabilities, 66.9% of
+    true traits are found at a realised 5% false-call rate. An oracle that
+    knows every other effect, Σ and s² finds 70.4% with a flat size prior,
+    and 75.8% with the true pattern prior. Estimating the nuisance
+    parameters costs about 3.5 points; not knowing which traits causal SNPs
+    tend to hit costs about 5.4 (6.5 in the pattern designs, 1.7 in the
+    paper scenarios), which one locus cannot learn. About a quarter of true
+    traits (z ≲ 2) stay out of reach even for the oracle.
+
 ## Takeaways
 
-* Report the **core** at 95%. It's well calibrated, nearly free of false
-  traits, and contains every strong-signal trait.
+* Report the **BFDR core** (`method = "bfdr"`). It's calibrated, finds a
+  fifth more true traits than the per-trait core, and is within a few
+  points of an oracle. The per-trait core (`"pattern"` or `"marginal"`) is
+  the conservative choice: about 1% false, with a per-SNP statement.
 * At this sample size the **possible** set at 95% is effectively "all
   traits", so the honest summary of most SNPs is *core + undecided*.
 * Exact recovery, under `best_subset()`'s MAP rule, is 44% for these SNPs.
@@ -254,4 +283,36 @@ For comparison, true traits of the same SNPs below each threshold:
 | 0.1 | 0.117 | 0.006 | 0.947 |
 | 0.2 | 0.354 | 0.039 | 0.885 |
 | 0.3 | 0.566 | 0.091 | 0.841 |
+
+### BFDR core (method = "bfdr") vs the per-pair core, by level
+
+"bfdr" runs on all SNPs selected at BFDR 5%, false positives included; the per-pair
+("marginal") rows cover the selected causal SNPs only. "true traits found" is over the
+selected causal SNPs for both.
+
+| model | level | per-pair: true traits found | per-pair: false among core | bfdr: true traits found | bfdr: false among core (pooled) | bfdr: mean per-dataset FDP | bfdr: SNPs | bfdr: false-positive SNPs |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| size | 0.8 | 0.642 | 0.037 | 0.818 | 0.212 | 0.183 | 4515 | 152 |
+| size | 0.9 | 0.574 | 0.019 | 0.709 | 0.101 | 0.079 | 4515 | 152 |
+| size | 0.95 | 0.522 | 0.010 | 0.622 | 0.048 | 0.037 | 4515 | 152 |
+| size_trait | 0.8 | 0.673 | 0.053 | 0.855 | 0.234 | 0.199 | 4589 | 160 |
+| size_trait | 0.9 | 0.604 | 0.021 | 0.743 | 0.124 | 0.098 | 4589 | 160 |
+| size_trait | 0.95 | 0.550 | 0.011 | 0.651 | 0.064 | 0.049 | 4589 | 160 |
+
+### BFDR exclusions (level 0.95, "size"): cells of selected SNPs
+
+| null cells excluded | true cells excluded | true among excluded | null cells in core | true cells in core |
+| --- | --- | --- | --- | --- |
+| 0.040 | 0.001 | 0.031 | 0.034 | 0.622 |
+
+### BFDR core: true traits found by signal strength z (level 0.95, "size", causal SNPs)
+
+| z | n | per-pair core | bfdr core |
+| --- | --- | --- | --- |
+| <1 | 2271 | 0.019 | 0.084 |
+| 1-2 | 2234 | 0.165 | 0.324 |
+| 2-3 | 2340 | 0.511 | 0.697 |
+| 3-4 | 2113 | 0.812 | 0.910 |
+| 4-6 | 2267 | 0.961 | 0.986 |
+| >=6 | 741 | 1.000 | 1.000 |
 

@@ -9,21 +9,22 @@ credible_subset(
   level = 0.95,
   alpha = 0.05,
   predictors = NULL,
-  method = c("pattern", "marginal"),
+  method = c("pattern", "marginal", "bfdr"),
   estimator = c("auto", "rb", "freq")
 )
 }
 \arguments{
 \item{fit}{An \code{mvbash} fit.}
 
-\item{level}{Credible level, in (0.5, 1).}
+\item{level}{Credible level, in (0.5, 1). For \code{method = "bfdr"}, the core
+and the exclusions are made at Bayesian FDR \code{1 - level}.}
 
 \item{alpha}{BFDR level used to select predictors.}
 
 \item{predictors}{Optional predictor names or indices to use instead of the
 BFDR selection.}
 
-\item{method}{\code{"pattern"} or \code{"marginal"}; see Methods.}
+\item{method}{\code{"pattern"}, \code{"marginal"} or \code{"bfdr"}; see Methods.}
 
 \item{estimator}{Pattern probabilities to use for all methods but
 \code{"permutation"}; see \code{\link[=subset_pip]{subset_pip()}}.}
@@ -37,8 +38,11 @@ traits joined with \code{+} and \code{""} for none, their sizes \code{n_core} an
 number of patterns in the credible set, and \code{mass}, their total
 probability. The attributes \code{core} and \code{possible} hold logical
 predictor-by-trait matrices, \code{trait_prob} the conditional trait
-probabilities, and \code{sets} (pattern method) a list with each predictor's
-credible patterns and their probabilities.
+probabilities, \code{cell_prob} the unconditional trait PIPs, and \code{sets}
+(pattern method) a list with each predictor's credible patterns and
+their probabilities. For \code{method = "bfdr"}, the attribute \code{bfdr} gives
+the achieved Bayesian FDR of the core (\code{core}) and the expected
+proportion of true traits among the exclusions (\code{exclusion}).
 }
 \description{
 Instead of a single best subset, reports for each predictor the traits it
@@ -46,8 +50,11 @@ surely acts on (the \emph{core}), the traits it may act on (the \emph{possible}
 traits) and, with \code{method = "pattern"}, a credible set of trait patterns.
 }
 \details{
-All probabilities are conditional on the predictor being included:
-\eqn{P(supp(\beta_{gj}) = M \mid supp \ne \emptyset, X, Y)}.
+The \code{"pattern"} and \code{"marginal"} methods use probabilities conditional on
+the predictor being included,
+\eqn{P(supp(\beta_{gj}) = M \mid supp \ne \emptyset, X, Y)}, and make a
+statement about each predictor. \code{"bfdr"} controls the false discovery rate
+over all predictor-trait pairs.
 }
 \section{Methods}{
 
@@ -67,6 +74,17 @@ with probability above \code{1 - level}. Each trait in the core, and each
 trait left out of the possible traits, is then wrong with posterior
 probability at most \code{1 - level}, but there is no guarantee for the set
 as a whole.
+\item \code{"bfdr"}: the Bayesian FDR rule of \code{\link[=bfdr]{bfdr()}}, applied to the
+predictor-trait pairs of all the predictors shown at once, using the
+unconditional trait PIPs \eqn{P(\beta_{gj,k} \ne 0 \mid X, Y)}. The core is
+the largest set of top-ranked pairs whose average posterior probability
+of being null is at most \code{1 - level}. This is the expected proportion of
+false traits among all core calls, so a pair can enter the core with a
+probability well below \code{level}. Symmetrically, a trait is left out of the
+possible set when it is in the largest set of bottom-ranked pairs whose
+average trait PIP is at most \code{1 - level} (a Bayesian false non-discovery
+rate). The result depends on which predictors are passed, since they
+share one error budget.
 }
 
 A trait in the possible set but not in the core is \emph{undecided}: the data
@@ -74,7 +92,10 @@ cannot say whether the predictor acts on it.
 
 In simulations (\code{legacy/sim/benchmark_credible.md} in the source
 repository), the 95\% sets of selected predictors were calibrated and the
-core was almost free of false traits. Ruling a trait out takes much more
+core was almost free of false traits: about 1\% of core traits were false
+with \code{"pattern"} or \code{"marginal"}, which leaves power unused. \code{"bfdr"} at
+\code{level = 0.95} found about a fifth more true traits with about 5\% false,
+close to the best possible for a single locus. Ruling a trait out takes much more
 data than detecting one, though, so at moderate sample sizes the possible
 set is often all traits. For predictors that are rarely included, the
 pattern given inclusion rests on few draws unless Rao-Blackwellised
@@ -89,6 +110,7 @@ sim <- simulate_mvbash(n = 300, group_sizes = c(5, 5, 5), q = 3, n_causal = 2,
 fit <- mvbash(sim$Y, sim$X, sim$group, n_iter = 600, burnin = 200)
 credible_subset(fit, predictors = sim$causal)
 credible_subset(fit, predictors = sim$causal, method = "marginal")
+credible_subset(fit, predictors = sim$causal, method = "bfdr")
 sim$subsets
 }
 \seealso{

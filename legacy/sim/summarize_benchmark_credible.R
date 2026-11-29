@@ -145,3 +145,45 @@ asym <- do.call(rbind, lapply(c(0.05, 0.1, 0.2, 0.3), function(t) {
              `excluded traits that are not true` = f3(mean(!mm$truth[ex])), check.names = FALSE)
 }))
 md(asym)
+
+cat("### BFDR core (method = \"bfdr\") vs the per-pair core, by level\n\n")
+cat("\"bfdr\" runs on all SNPs selected at BFDR 5%, false positives included; the per-pair\n",
+    "(\"marginal\") rows cover the selected causal SNPs only. \"true traits found\" is over the\n",
+    "selected causal SNPs for both.\n\n", sep = "")
+bt <- NULL
+for (mo in c("size", "size_trait")) for (l in c(0.8, 0.9, 0.95)) {
+  b <- s[s$model == mo & s$method == "bfdr" & s$level == l, ]
+  mr <- s[s$model == mo & s$method == "marginal" & s$level == l & s$selected, ]
+  bc <- b[b$causal, ]
+  ds_fdp <- tapply(seq_len(nrow(b)), paste(b$setting, b$rep), function(i) {
+    nc <- sum(b$n_core[i]); if (nc) sum(b$core_false[i]) / nc else 0 })
+  bt <- rbind(bt, data.frame(model = mo, level = l,
+    `per-pair: true traits found` = f3(sum(mr$n_core - mr$core_false) / sum(mr$n_true)),
+    `per-pair: false among core` = f3(sum(mr$core_false) / sum(mr$n_core)),
+    `bfdr: true traits found` = f3(sum(bc$n_core - bc$core_false) / sum(bc$n_true)),
+    `bfdr: false among core (pooled)` = f3(sum(b$core_false) / sum(b$n_core)),
+    `bfdr: mean per-dataset FDP` = f3(mean(ds_fdp)),
+    `bfdr: SNPs` = nrow(b), `bfdr: false-positive SNPs` = sum(!b$causal),
+    check.names = FALSE))
+}
+md(bt)
+
+cat("### BFDR exclusions (level 0.95, \"size\"): cells of selected SNPs\n\n")
+bcell <- x$cells[x$cells$method == "bfdr" & x$cells$model == "size", ]
+md(data.frame(`null cells excluded` = f3(mean(bcell$call[!bcell$truth] == "excluded")),
+              `true cells excluded` = f3(mean(bcell$call[bcell$truth] == "excluded")),
+              `true among excluded` = f3(mean(bcell$truth[bcell$call == "excluded"])),
+              `null cells in core` = f3(mean(bcell$call[!bcell$truth] == "core")),
+              `true cells in core` = f3(mean(bcell$call[bcell$truth] == "core")),
+              check.names = FALSE))
+
+cat("### BFDR core: true traits found by signal strength z (level 0.95, \"size\", causal SNPs)\n\n")
+tb <- bcell[bcell$truth, ]
+tb$zbin <- cut(tb$z, c(0, 1, 2, 3, 4, 6, Inf), right = FALSE,
+               labels = c("<1", "1-2", "2-3", "3-4", "4-6", ">=6"))
+mc <- cl[cl$model == "size" & cl$method == "marginal" & cl$selected & cl$truth, ]
+mc$zbin <- cut(mc$z, c(0, 1, 2, 3, 4, 6, Inf), right = FALSE,
+               labels = c("<1", "1-2", "2-3", "3-4", "4-6", ">=6"))
+md(data.frame(z = levels(tb$zbin), n = as.vector(table(tb$zbin)),
+              `per-pair core` = f3(tapply(mc$call == "core", mc$zbin, mean)),
+              `bfdr core` = f3(tapply(tb$call == "core", tb$zbin, mean)), check.names = FALSE))

@@ -317,8 +317,11 @@ print.mvbash_subsets <- function(x, digits = 3, ...) {
 #' surely acts on (the *core*), the traits it may act on (the *possible*
 #' traits) and, with `method = "pattern"`, a credible set of trait patterns.
 #'
-#' All probabilities are conditional on the predictor being included:
-#' \eqn{P(supp(\beta_{gj}) = M \mid supp \ne \emptyset, X, Y)}.
+#' The `"pattern"` and `"marginal"` methods use probabilities conditional on
+#' the predictor being included,
+#' \eqn{P(supp(\beta_{gj}) = M \mid supp \ne \emptyset, X, Y)}, and make a
+#' statement about each predictor. `"bfdr"` controls the false discovery rate
+#' over all predictor-trait pairs.
 #'
 #' @section Methods:
 #' * `"pattern"` (default): a highest-posterior-density set of patterns. The
@@ -336,13 +339,27 @@ print.mvbash_subsets <- function(x, digits = 3, ...) {
 #'   trait left out of the possible traits, is then wrong with posterior
 #'   probability at most `1 - level`, but there is no guarantee for the set
 #'   as a whole.
+#' * `"bfdr"`: the Bayesian FDR rule of [bfdr()], applied to the
+#'   predictor-trait pairs of all the predictors shown at once, using the
+#'   unconditional trait PIPs \eqn{P(\beta_{gj,k} \ne 0 \mid X, Y)}. The core is
+#'   the largest set of top-ranked pairs whose average posterior probability
+#'   of being null is at most `1 - level`. This is the expected proportion of
+#'   false traits among all core calls, so a pair can enter the core with a
+#'   probability well below `level`. Symmetrically, a trait is left out of the
+#'   possible set when it is in the largest set of bottom-ranked pairs whose
+#'   average trait PIP is at most `1 - level` (a Bayesian false non-discovery
+#'   rate). The result depends on which predictors are passed, since they
+#'   share one error budget.
 #'
 #' A trait in the possible set but not in the core is *undecided*: the data
 #' cannot say whether the predictor acts on it.
 #'
 #' In simulations (`legacy/sim/benchmark_credible.md` in the source
 #' repository), the 95% sets of selected predictors were calibrated and the
-#' core was almost free of false traits. Ruling a trait out takes much more
+#' core was almost free of false traits: about 1% of core traits were false
+#' with `"pattern"` or `"marginal"`, which leaves power unused. `"bfdr"` at
+#' `level = 0.95` found about a fifth more true traits with about 5% false,
+#' close to the best possible for a single locus. Ruling a trait out takes much more
 #' data than detecting one, though, so at moderate sample sizes the possible
 #' set is often all traits. For predictors that are rarely included, the
 #' pattern given inclusion rests on few draws unless Rao-Blackwellised
@@ -350,8 +367,9 @@ print.mvbash_subsets <- function(x, digits = 3, ...) {
 #' \eqn{q \le 4}). Their credible sets can then under-cover.
 #'
 #' @inheritParams best_subset
-#' @param level Credible level, in (0.5, 1).
-#' @param method `"pattern"` or `"marginal"`; see Methods.
+#' @param level Credible level, in (0.5, 1). For `method = "bfdr"`, the core
+#'   and the exclusions are made at Bayesian FDR `1 - level`.
+#' @param method `"pattern"`, `"marginal"` or `"bfdr"`; see Methods.
 #' @return An object of class `mvbash_credible`: a data frame with one row per
 #'   predictor (`predictor`, `group`, `pip`, `core`, `possible`, `undecided`,
 #'   traits joined with `+` and `""` for none, their sizes `n_core` and
@@ -360,8 +378,11 @@ print.mvbash_subsets <- function(x, digits = 3, ...) {
 #'   number of patterns in the credible set, and `mass`, their total
 #'   probability. The attributes `core` and `possible` hold logical
 #'   predictor-by-trait matrices, `trait_prob` the conditional trait
-#'   probabilities, and `sets` (pattern method) a list with each predictor's
-#'   credible patterns and their probabilities.
+#'   probabilities, `cell_prob` the unconditional trait PIPs, and `sets`
+#'   (pattern method) a list with each predictor's credible patterns and
+#'   their probabilities. For `method = "bfdr"`, the attribute `bfdr` gives
+#'   the achieved Bayesian FDR of the core (`core`) and the expected
+#'   proportion of true traits among the exclusions (`exclusion`).
 #' @seealso [best_subset()], [subset_pip()]
 #' @examples
 #' set.seed(1)
@@ -370,10 +391,11 @@ print.mvbash_subsets <- function(x, digits = 3, ...) {
 #' fit <- mvbash(sim$Y, sim$X, sim$group, n_iter = 600, burnin = 200)
 #' credible_subset(fit, predictors = sim$causal)
 #' credible_subset(fit, predictors = sim$causal, method = "marginal")
+#' credible_subset(fit, predictors = sim$causal, method = "bfdr")
 #' sim$subsets
 #' @export
 credible_subset <- function(fit, level = 0.95, alpha = 0.05, predictors = NULL,
-                            method = c("pattern", "marginal"),
+                            method = c("pattern", "marginal", "bfdr"),
                             estimator = c("auto", "rb", "freq")) {
   check_fit(fit)
   method <- match.arg(method)
@@ -394,10 +416,19 @@ credible_subset <- function(fit, level = 0.95, alpha = 0.05, predictors = NULL,
   tprob <- prob %*% (bits * 1)
   core <- poss <- matrix(FALSE, length(J), q, dimnames = list(pr, tn))
   dimnames(tprob) <- list(pr, tn)
+  cellp <- tprob * tot   # P(beta_jk != 0 | Y)
+  err <- NULL
   n_pat <- mass <- rep(NA_real_, length(J))
   sets <- vector("list", length(J))
   names(sets) <- pr
-  for (i in seq_along(J)) {
+  if (method == "bfdr") {
+    thr_in <- bfdr(pmin(pmax(as.vector(cellp), 0), 1), 1 - level)
+    thr_out <- bfdr(pmin(pmax(1 - as.vector(cellp), 0), 1), 1 - level)
+    core[] <- cellp >= thr_in
+    poss[] <- core | !(1 - cellp >= thr_out)
+    err <- c(core = attr(thr_in, "bfdr"), exclusion = attr(thr_out, "bfdr"))
+  }
+  for (i in seq_along(J)[method != "bfdr"]) {
     if (tot[i] <= 0) {
       # Never included in the draws: nothing is known about the pattern.
       poss[i, ] <- TRUE
@@ -432,15 +463,23 @@ credible_subset <- function(fit, level = 0.95, alpha = 0.05, predictors = NULL,
   out$map[tot <= 0] <- NA
   out$map_prob[tot <= 0] <- NA
   rownames(out) <- NULL
-  structure(out, core = core, possible = poss, trait_prob = tprob,
-            sets = if (method == "pattern") sets, level = level, method = method,
+  structure(out, core = core, possible = poss, trait_prob = tprob, cell_prob = cellp,
+            sets = if (method == "pattern") sets, bfdr = err, level = level, method = method,
             class = c("mvbash_credible", "data.frame"))
 }
 
 #' @export
 print.mvbash_credible <- function(x, digits = 3, ...) {
-  how <- if (attr(x, "method") == "pattern") "highest-probability patterns" else "trait by trait"
-  cat(sprintf("%g%% credible response subsets (%s, given inclusion)\n", 100 * attr(x, "level"), how))
+  lev <- attr(x, "level")
+  if (attr(x, "method") == "bfdr") {
+    e <- attr(x, "bfdr")
+    cat(sprintf("Response subsets at Bayesian FDR %g over predictor-trait pairs\n", 1 - lev))
+    cat(sprintf("(core BFDR %.3f; expected share of true traits among exclusions %.3f)\n",
+                e[["core"]], e[["exclusion"]]))
+  } else {
+    how <- if (attr(x, "method") == "pattern") "highest-probability patterns" else "trait by trait"
+    cat(sprintf("%g%% credible response subsets (%s, given inclusion)\n", 100 * lev, how))
+  }
   df <- as.data.frame(unclass(x)[names(x)], stringsAsFactors = FALSE)
   for (v in c("core", "possible", "undecided")) df[[v]][df[[v]] == ""] <- "-"
   print(df, digits = digits, row.names = FALSE)

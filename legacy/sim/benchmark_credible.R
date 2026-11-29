@@ -17,6 +17,9 @@
 # For every causal SNP (whatever its PIP), method in {pattern, marginal} and
 # level in {0.8, 0.9, 0.95}: core, possible traits, whether the true pattern
 # is in the credible set, and whether core <= truth <= possible ("bracket").
+# Method "bfdr" (added later) pools its error budget over the SNPs passed, so
+# it is run as in practice, on the SNPs selected at BFDR 5%, false positives
+# included (their cells all count as false calls); `causal` marks the rows.
 # For every causal SNP x trait at level 0.95: true status, signal strength
 # |b_jk| sqrt(x_j'x_j / Sigma_kk) (marginal z ignoring LD) and the call
 # (core / undecided / excluded).
@@ -99,10 +102,8 @@ one <- function(k) {
   q <- st$q
   tn <- colnames(sim$Y)
   csnp <- sim$causal
-  truth <- sim$B[csnp, , drop = FALSE] != 0
-  xc <- scale(sim$X[, csnp, drop = FALSE], scale = FALSE)
-  zsig <- abs(sim$B[csnp, , drop = FALSE]) *
-    outer(sqrt(colSums(xc^2)), 1 / sqrt(diag(sim$Sigma)))
+  xc_all <- scale(sim$X, scale = FALSE)
+  zsig_all <- abs(sim$B) * outer(sqrt(colSums(xc_all^2)), 1 / sqrt(diag(sim$Sigma)))
   snp_rows <- list()
   cell_rows <- list()
   for (model in names(models)) {
@@ -114,9 +115,14 @@ one <- function(k) {
     bs <- best_subset(fit, predictors = csnp, method = "map")
     map_code <- vapply(strsplit(bs$best_subset, "+", fixed = TRUE),
                        function(x) paste(as.integer(tn %in% x), collapse = ""), character(1))
-    true_code <- apply(truth * 1L, 1, paste, collapse = "")
-    for (method in c("pattern", "marginal")) for (lev in levels) {
-      cs <- credible_subset(fit, level = lev, predictors = csnp, method = method)
+    true_code <- apply((sim$B[csnp, , drop = FALSE] != 0) * 1L, 1, paste, collapse = "")
+    for (method in c("pattern", "marginal", "bfdr")) for (lev in levels) {
+      preds <- if (method == "bfdr") sel else csnp
+      if (!length(preds)) next
+      truth <- sim$B[preds, , drop = FALSE] != 0
+      zsig <- zsig_all[preds, , drop = FALSE]
+      on_causal <- preds %in% csnp
+      cs <- credible_subset(fit, level = lev, predictors = preds, method = method)
       core <- attr(cs, "core")
       poss <- attr(cs, "possible")
       in_set <- if (method == "pattern") {
@@ -129,23 +135,27 @@ one <- function(k) {
       } else NA
       snp_rows[[length(snp_rows) + 1]] <- data.frame(
         setting = st$id, family = st$family, design = st$design, q = q, n_causal = st$n_causal,
-        s2 = st$s2, rep = rp, model = model, method = method, level = lev, snp = csnp,
-        pip = unname(pp[csnp]), selected = csnp %in% sel, n_true = rowSums(truth),
+        s2 = st$s2, rep = rp, model = model, method = method, level = lev, snp = preds,
+        causal = on_causal, pip = unname(pp[preds]), selected = preds %in% sel,
+        n_true = rowSums(truth),
         n_core = rowSums(core), n_possible = rowSums(poss),
         core_false = rowSums(core & !truth), missed = rowSums(truth & !poss),
         bracket = rowSums(core & !truth) == 0 & rowSums(truth & !poss) == 0,
         exact = rowSums(core != poss) == 0 & rowSums(core != truth) == 0,
         in_set = in_set, n_patterns = if (method == "pattern") cs$n_patterns else NA,
         mass = if (method == "pattern") cs$mass else NA,
-        map_exact = map_code == true_code, map_prob = bs$prob,
+        map_exact = if (method == "bfdr") NA else map_code == true_code,
+        map_prob = if (method == "bfdr") NA else bs$prob,
         stringsAsFactors = FALSE)
       if (lev == 0.95) {
         tp <- attr(cs, "trait_prob")
         cell_rows[[length(cell_rows) + 1]] <- data.frame(
           setting = st$id, family = st$family, design = st$design, q = q, rep = rp,
-          model = model, method = method, snp = rep(csnp, q), selected = rep(csnp %in% sel, q),
-          trait = rep(seq_len(q), each = length(csnp)), truth = as.vector(truth),
+          model = model, method = method, snp = rep(preds, q), causal = rep(on_causal, q),
+          selected = rep(preds %in% sel, q),
+          trait = rep(seq_len(q), each = length(preds)), truth = as.vector(truth),
           z = as.vector(zsig), trait_prob = as.vector(tp),
+          cell_prob = as.vector(attr(cs, "cell_prob")),
           call = ifelse(as.vector(core), "core", ifelse(as.vector(poss), "undecided", "excluded")),
           stringsAsFactors = FALSE)
       }

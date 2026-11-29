@@ -142,6 +142,12 @@
   95% sets of selected SNPs covered the true pattern 95.3% of the time, and
   99.2% of core traits were true. The data rarely ruled a trait out, though,
   so the possible set was usually all traits.
+  * `method = "bfdr"` applies the Bayesian FDR rule to the trait PIPs of all
+    the predictors shown, so the core is controlled at FDR `1 - level` over
+    predictor-trait pairs instead of trait by trait. It finds more true
+    traits than the per-trait rule, which leaves most of its error budget
+    unused, and comes close to an oracle that knows every other parameter
+    (`legacy/sim/benchmark_credible.md`, `legacy/sim/oracle_core.R`).
 * `plot_trace()`, `mcmc_diagnostics()` and `as_mcmc()` follow the fitted
   model. They include λ for `slab = "mix"`. For `pattern = "size"`, the
   diagnostics include the size weights `w[k]`, and π(ω) is labelled
