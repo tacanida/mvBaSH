@@ -1,0 +1,1608 @@
+diff --git a/NEWS.md b/NEWS.md
+index 9ad3605..4290c24 100644
+--- a/NEWS.md
++++ b/NEWS.md
+@@ -2,6 +2,19 @@
+ 
+ ## Model
+ 
++* **Scale grid for the slab (`mvbash_priors(s2_grid = )`).**
++  * A single value fixes s².
++  * A vector, or `"auto"`, gives each predictor its own slab scale on a
++    fixed grid, with Dirichlet weights (`scale_conc`). This is the scale
++    mixture of ash and mashr, used as the slab.
++  * The scale is integrated out of the pattern step with one
++    eigendecomposition per pattern, so it costs about as much as one scale.
++  * The weights are in `fit$draws$scale_w`.
++  * It needs a pattern prior other than `"paper"`.
++  * In `legacy/sim/benchmark_s2_grid.md`, fixing s² gave no gain over the
++    learned default. `"auto"` gained about 2 points of power and 3 points of
++    exact-subset recovery over all causal SNPs, but raised the largest
++    non-causal PIP. The default is unchanged.
+ * **New default model: the `"size"` pattern prior.** `mvbash_priors()` now
+   defaults to `pattern = "size"`. Use `pattern = "paper"` for the paper's
+   model, which fits from version 2.0 and their `update()` keep using.
+diff --git a/R/diagnostics.R b/R/diagnostics.R
+index e5a3d43..90378f6 100644
+--- a/R/diagnostics.R
++++ b/R/diagnostics.R
+@@ -127,6 +127,7 @@ as_mcmc <- function(fit, which = NULL) {
+ #' @export
+ mcem_nu <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(), rounds = 10,
+                     n_iter = 1000, tol = 0.02, ...) {
++  if (!is.null(priors$s2_grid)) stop("`mcem_nu()` tunes the s2 prior; it does not apply with `s2_grid`.", call. = FALSE)
+   a <- priors$s2[1]
+   nu <- priors$s2[2]
+   if (a <= 0 || nu <= 0) stop("`priors$s2` must be a proper IG(a, nu) prior.", call. = FALSE)
+diff --git a/R/mvbash.R b/R/mvbash.R
+index 87fd909..2657784 100644
+--- a/R/mvbash.R
++++ b/R/mvbash.R
+@@ -167,7 +167,9 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
+                    max_block = as.integer(max_block), store_b = store_b,
+                    refresh = as.integer(refresh), priors = priors, standardize = standardize,
+                    collapse_hyper = isTRUE(collapse_hyper), pattern_update = pattern_update,
+-                   init = if (is.character(init)) init else "user")
++                   init = if (is.character(init)) init else "user",
++                   scale_grid = pr$scale_grid)
++  dat$scale_grid <- pr$scale_grid
+   t0 <- proc.time()[["elapsed"]]
+   runs <- run_chains(dat, pr, settings, init, seeds, cores, verbose)
+   settings$runtime <- proc.time()[["elapsed"]] - t0
+@@ -269,6 +271,10 @@ init_state <- function(dat, pr, init) {
+   mode <- if (is.character(init)) match.arg(init, c("screen", "empty", "full")) else "screen"
+   Sigma <- if (!is.null(user$Sigma)) user$Sigma else (dat$YtY + pr$Sigma_scale) / n
+   s2 <- if (!is.null(user$s2)) user$s2 else if (pr$s2[2] > 0) pr$s2[2] / (pr$s2[1] + 1) else 0.01
++  # Scale grid: every row starts at the middle grid value, with uniform weights.
++  K <- length(pr$scale_grid)
++  zeta <- if (K) rep(ceiling(K / 2) - 1, p) else rep(0, p)
++  if (K && is.null(user$s2)) s2 <- pr$scale_grid[zeta[1] + 1]
+   sizes <- tabulate(dat$group0 + 1L, dat$G)
+   alpha <- if (!is.null(user$alpha)) as.numeric(user$alpha) else rep(1, dat$G)
+   alpha[sizes == 1] <- 1
+@@ -304,7 +310,8 @@ init_state <- function(dat, pr, init) {
+   list(b = b, B = B, W = dat$XtY - dat$XtX %*% B, Sigma = Sigma, Omega = solve(Sigma),
+        omega = omega, alpha = alpha, gamma = gamma, d = d, chi = rep(0, p),
+        pi_gamma = as.numeric(stats::pnorm(dat$AMAT %*% d)), s2 = s2, pi_alpha = 0.5,
+-       pi_omega = 0.5, lambda = 0.5, w = rep(1 / q, q), pi_trait = rep(0.5, q), rb_sum = matrix(0, 0, 0), rb_n = 0)
++       pi_omega = 0.5, lambda = 0.5, w = rep(1 / q, q), pi_trait = rep(0.5, q),
++       zeta = zeta, phi = if (K) rep(1 / K, K) else 1, rb_sum = matrix(0, 0, 0), rb_n = 0)
+ }
+ 
+ # ---------------------------------------------------------------------------
+@@ -363,6 +370,7 @@ bind_draws <- function(runs) {
+               pi_omega = unlist(lapply(dl, `[[`, "pi_omega")),
+               size_prob = do.call(rbind, lapply(dl, `[[`, "size_prob")),
+               pi_trait = do.call(rbind, lapply(dl, `[[`, "pi_trait")),
++              scale_w = do.call(rbind, lapply(dl, `[[`, "scale_w")),
+               lambda = unlist(lapply(dl, `[[`, "lambda")),
+               loglik = unlist(lapply(dl, `[[`, "loglik")),
+               chain = rep(seq_along(dl), vapply(dl, function(x) length(x$s2), numeric(1))))
+@@ -381,6 +389,9 @@ name_draws <- function(draws, dat) {
+   colnames(draws$d) <- if (ncol(draws$d) == 2) c("d0", "d1") else "d0"
+   if (!is.null(draws$size_prob)) colnames(draws$size_prob) <- seq_len(ncol(draws$size_prob))
+   if (!is.null(draws$pi_trait)) colnames(draws$pi_trait) <- tn
++  if (!is.null(draws$scale_w) && !is.null(dat$scale_grid)) {
++    colnames(draws$scale_w) <- signif(dat$scale_grid, 3)
++  }
+   draws
+ }
+ 
+@@ -445,6 +456,11 @@ update.mvbash <- function(object, n_iter = 1000, priors = NULL, append = TRUE, c
+   if (pr$pattern != pattern_code(object$settings$priors)) {
+     stop("`update()` cannot change the pattern prior; refit with mvbash().", call. = FALSE)
+   }
++  old_grid <- object$settings$scale_grid
++  if (!identical(as.numeric(pr$scale_grid), as.numeric(old_grid))) {
++    stop("`update()` cannot change the scale grid; refit with mvbash().", call. = FALSE)
++  }
++  dat$scale_grid <- old_grid
+   if (pr$slab != slab_code(object$settings$priors)) {
+     stop("`update()` cannot change the slab; refit with mvbash().", call. = FALSE)
+   }
+@@ -481,6 +497,7 @@ update.mvbash <- function(object, n_iter = 1000, priors = NULL, append = TRUE, c
+                    pi_omega = cv(old$pi_omega, new$pi_omega), loglik = cv(old$loglik, new$loglik),
+                    size_prob = if (!is.null(old$size_prob)) rb(old$size_prob, new$size_prob),
+                    pi_trait = if (!is.null(old$pi_trait)) rb(old$pi_trait, new$pi_trait),
++                   scale_w = if (!is.null(old$scale_w)) rb(old$scale_w, new$scale_w),
+                    lambda = if (!is.null(old$lambda)) cv(old$lambda, new$lambda),
+                    chain = cv(old$chain, new$chain))
+     if (!is.null(old$b) && !is.null(new$b)) merged$b <- cat3(old$b, new$b)
+diff --git a/R/priors.R b/R/priors.R
+index e43be73..b3005bb 100644
+--- a/R/priors.R
++++ b/R/priors.R
+@@ -94,6 +94,33 @@
+ #' were uncorrelated across traits. A single locus carries little information
+ #' about \eqn{\lambda}.
+ #'
++#' @section Scale grid:
++#' By default one shared slab scale \eqn{s^2} is learned with the prior
++#' `s2`. `s2_grid` replaces it (`docs/derivations.md`, section 2d):
++#' * a single value fixes \eqn{s^2};
++#' * several values, or `"auto"`, give each predictor its own scale
++#'   \eqn{g_{\zeta_{gj}}} from the grid, with weights
++#'   \eqn{\phi \sim Dirichlet(c)} (\eqn{c} = `scale_conc`). This is the
++#'   scale mixture of ash and mashr, used as the slab. The scale is
++#'   integrated out of the pattern step, at about the cost of one scale.
++#'
++#' `"auto"` spans \eqn{g = n s^2} from `s2_grid_min` to four times the largest
++#' marginal chi-square, in steps of 2. `fit$draws$scale_w` holds the weights,
++#' and `fit$draws$s2` the prior mean scale \eqn{\sum_k \phi_k g_k}.
++#'
++#' In simulations (`legacy/sim/benchmark_s2_grid.md`) fixing \eqn{s^2} gave
++#' no gain: the default behaves like a fixed \eqn{n s^2 \approx 25}, and
++#' other values only trade power against false positives.
++#'
++#' `"auto"` was the one choice that did better:
++#' * 2 points more power at BFDR 5%;
++#' * 3 points more exact trait subsets over all causal predictors, mostly
++#'   weak ones in designs with mixed effect sizes;
++#' * but a larger largest non-causal PIP (0.36 vs 0.21) and about 25% more
++#'   run time at \eqn{q = 4}.
++#'
++#' It needs a pattern prior other than `"paper"`.
++#'
+ #' Singleton groups have \eqn{\alpha_g} fixed at 1 (Remark 7 of the paper:
+ #' for a singleton \eqn{\alpha_g} and \eqn{\gamma_{gj}} play the same role) and
+ #' do not enter the update of \eqn{\pi^{(\alpha)}}.
+@@ -105,6 +132,15 @@
+ #'   of \eqn{s^2} depends on the scale of `X`: with `standardize = TRUE` in
+ #'   [mvbash()], \eqn{s^2} is the prior variance of a standardized effect
+ #'   relative to the residual variance.
++#' @param s2_grid `NULL` (default) to learn one shared \eqn{s^2} with the
++#'   prior `s2`; a positive number to fix \eqn{s^2} at that value; a vector of
++#'   values, or `"auto"`, for a scale mixture over that grid. See Scale grid.
++#'   Not available with `pattern = "paper"`.
++#' @param s2_grid_min Smallest value of the `"auto"` grid, as \eqn{g = c s^2}
++#'   with \eqn{c} the mean of \eqn{x_j^\top x_j} (about \eqn{n} for
++#'   standardized `X`).
++#' @param scale_conc Concentration of the Dirichlet prior on the weights of the
++#'   scale grid.
+ #' @param pi_alpha,pi_omega Beta hyperparameters of \eqn{\pi^{(\alpha)}} and
+ #'   \eqn{\pi^{(\omega)}}. For `pattern = "trait"`, `pi_omega` is the Beta
+ #'   prior of every trait rate \eqn{\pi_k}.
+@@ -130,7 +166,8 @@
+ mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1),
+                           d_mean = c(0, 0), d_var = c(5, 5), Sigma_df = NULL,
+                           Sigma_scale = NULL, pattern = c("size", "paper", "independent", "trait"),
+-                          size_conc = 1, slab = c("sigma", "diag", "mix")) {
++                          size_conc = 1, slab = c("sigma", "diag", "mix"), s2_grid = NULL,
++                          s2_grid_min = 1, scale_conc = 1) {
+   slab <- match.arg(slab)
+   pattern_explicit <- !missing(pattern)
+   pattern <- match.arg(pattern)
+@@ -148,6 +185,21 @@ mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1)
+   if (xor(s2[1] == 0, s2[2] == 0)) {
+     stop("`s2`: use c(0, 0) for the Jeffreys prior or two positive values.", call. = FALSE)
+   }
++  if (!is.null(s2_grid) && !identical(s2_grid, "auto")) {
++    if (!is.numeric(s2_grid) || !length(s2_grid) || anyNA(s2_grid) || any(s2_grid <= 0)) {
++      stop("`s2_grid` must be NULL, \"auto\" or positive numbers.", call. = FALSE)
++    }
++    s2_grid <- sort(unique(as.numeric(s2_grid)))
++  }
++  if (!is.numeric(s2_grid_min) || length(s2_grid_min) != 1 || !(s2_grid_min > 0)) {
++    stop("`s2_grid_min` must be a positive number.", call. = FALSE)
++  }
++  if (!is.numeric(scale_conc) || length(scale_conc) != 1 || !(scale_conc > 0)) {
++    stop("`scale_conc` must be a positive number.", call. = FALSE)
++  }
++  if (!is.null(s2_grid) && pattern == "paper") {
++    stop("`s2_grid` needs a pattern prior other than \"paper\".", call. = FALSE)
++  }
+   chk2(pi_alpha, "pi_alpha", pos = TRUE)
+   chk2(pi_omega, "pi_omega", pos = TRUE)
+   chk2(d_mean, "d_mean")
+@@ -164,7 +216,8 @@ mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1)
+   structure(list(s2 = s2, pi_alpha = pi_alpha, pi_omega = pi_omega, d_mean = d_mean,
+                  d_var = d_var, Sigma_df = Sigma_df, Sigma_scale = Sigma_scale,
+                  pattern = pattern, size_conc = size_conc,
+-                 pattern_explicit = pattern_explicit, slab = slab),
++                 pattern_explicit = pattern_explicit, slab = slab, s2_grid = s2_grid,
++                 s2_grid_min = s2_grid_min, scale_conc = scale_conc),
+             class = "mvbash_priors")
+ }
+ 
+@@ -172,6 +225,17 @@ mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1)
+ print.mvbash_priors <- function(x, ...) {
+   cat("mvBaSH hyperparameters\n")
+   s2 <- if (all(x$s2 == 0)) "Jeffreys, p(s2) ~ 1/s2" else sprintf("IG(%g, %g)", x$s2[1], x$s2[2])
++  if (!is.null(x$s2_grid)) {
++    s2 <- if (identical(x$s2_grid, "auto")) {
++      sprintf("scale mixture on an automatic grid (g >= %g), weights ~ Dirichlet(%g)",
++              x$s2_grid_min, x$scale_conc)
++    } else if (length(x$s2_grid) == 1) {
++      sprintf("fixed at %g", x$s2_grid)
++    } else {
++      sprintf("scale mixture on %d values in [%g, %g], weights ~ Dirichlet(%g)",
++              length(x$s2_grid), min(x$s2_grid), max(x$s2_grid), x$scale_conc)
++    }
++  }
+   cat("  s2        :", s2, "\n")
+   cat(sprintf("  pi_alpha  : Beta(%g, %g)\n", x$pi_alpha[1], x$pi_alpha[2]))
+   pat <- if (is.null(x[["pattern"]])) "paper" else x[["pattern"]]
+@@ -210,7 +274,9 @@ resolve_priors <- function(priors, q, r) {
+        d_var = as.numeric(priors$d_var[seq_len(r)]), Sigma_df = as.numeric(df),
+        Sigma_scale = unname(as.matrix(Psi)), pattern = pattern_code(priors),
+        size_conc = if (is.null(priors$size_conc)) 1 else as.numeric(priors$size_conc),
+-       slab = slab_code(priors))
++       slab = slab_code(priors), s2_grid = priors$s2_grid,
++       s2_grid_min = if (is.null(priors$s2_grid_min)) 1 else priors$s2_grid_min,
++       scale_conc = if (is.null(priors$scale_conc)) 1 else as.numeric(priors$scale_conc))
+ }
+ 
+ slab_code <- function(priors) {
+@@ -221,6 +287,7 @@ slab_code <- function(priors) {
+ # Data-based slab shape for slab = "diag" / "mix": S_Y = Y'Y / (n - 1) of the
+ # centred traits, and the grid of lambda.
+ slab_setup <- function(pr, dat) {
++  pr <- grid_setup(pr, dat)
+   if (pr$slab == 0) return(pr)
+   S <- dat$YtY / (dat$n - 1)
+   pr$slab_cov <- unname((S + t(S)) / 2)
+@@ -232,3 +299,25 @@ pattern_code <- function(priors) {
+   pat <- if (is.null(priors[["pattern"]])) "paper" else priors[["pattern"]]
+   match(pat, c("paper", "independent", "size", "trait")) - 1L
+ }
++
++# Scale grid (docs/derivations.md, section 2d) in the list read by the C++:
++# `scale_grid` holds the s2 values. "auto" spans g = c s2 from `s2_grid_min`
++# to 4 times the largest marginal chi-square z^2 = (x_j'y_k)^2 / (c_j sd_k^2),
++# in steps of 2; c is the mean of x_j'x_j.
++grid_setup <- function(pr, dat) {
++  g <- pr$s2_grid
++  pr$s2_grid <- NULL
++  if (is.null(g)) return(pr)
++  if (identical(g, "auto")) g <- auto_s2_grid(dat, pr$s2_grid_min)
++  pr$scale_grid <- as.numeric(g)
++  pr
++}
++
++auto_s2_grid <- function(dat, g_min = 1) {
++  cj <- diag(dat$XtX)
++  sd2 <- diag(dat$YtY) / (dat$n - 1)
++  z2 <- dat$XtY^2 / outer(cj, sd2)
++  g_max <- max(4 * max(z2), 4 * g_min)
++  g <- g_min * 2^(0:ceiling(log2(g_max / g_min)))
++  g / mean(cj)
++}
+diff --git a/R/reference.R b/R/reference.R
+index c1687df..a3e92fb 100644
+--- a/R/reference.R
++++ b/R/reference.R
+@@ -98,12 +98,13 @@ ref_partial_resid <- function(X, Y, B, S) {
+ }
+ 
+ # Joint precision and linear term of vec_row(b_S) given Z_S (section 4.3).
++# `s2` is one scale or one per row of S (scale grid).
+ ref_group_system <- function(X, Y, B, S, ZS, Omega, s2, Uinv = Omega) {
+   m <- length(S)
+   RS <- ref_partial_resid(X, Y, B, S)
+   zv <- as.vector(t(ZS))
+-  P <- kronecker(crossprod(X[, S, drop = FALSE]), Omega) * outer(zv, zv) +
+-    kronecker(diag(m), Uinv / s2)
++  prior <- if (length(s2) == 1) kronecker(diag(m), Uinv / s2) else kronecker(diag(1 / s2, m), Uinv)
++  P <- kronecker(crossprod(X[, S, drop = FALSE]), Omega) * outer(zv, zv) + prior
+   h <- zv * as.vector(t(RS %*% Omega))
+   ref_gauss(P, h)
+ }
+@@ -160,6 +161,14 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+     if (sampler != "collapsed") stop("Pattern priors need the collapsed sampler.")
+     lprior <- ref_pattern_logprior(pattern, st$pi_omega, w, q, pt)
+   }
++  # Scale grid (section 2d): row j has scale s2_j = g[zeta_j + 1].
++  sgrid <- pr$scale_grid
++  grid <- length(sgrid) > 0
++  zeta <- if (grid) st$zeta else rep(0, p)
++  phi <- if (grid) st$phi else 1
++  rs2 <- if (grid) sgrid[zeta + 1] else rep(s2, p)
++  ldUinv <- as.numeric(determinant(Uinv)$modulus)
++  lml0_g <- function(s2j) -0.5 * (ldUinv - q * log(s2j))
+ 
+   if (sampler == "collapsed") {
+     lml0 <- -0.5 * (as.numeric(determinant(Uinv)$modulus) - q * log(s2))
+@@ -178,13 +187,18 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+         B[S, ] <- alpha[k] * Bon
+         next
+       }
+-      g <- ref_group_system(X, Y, B, S, ZS, Om, s2, Uinv)
+-      alpha[k] <- ref_bern(ref_logit(st$pi_alpha) + ref_lml(g) - m * lml0)
++      g <- if (grid) ref_group_system(X, Y, B, S, ZS, Om, rs2[S], Uinv) else
++        ref_group_system(X, Y, B, S, ZS, Om, s2, Uinv)
++      l0 <- if (grid) sum(lml0_g(rs2[S])) else m * lml0
++      alpha[k] <- ref_bern(ref_logit(st$pi_alpha) + ref_lml(g) - l0)
+       if (alpha[k] == 1) {
+         b[S, ] <- matrix(ref_draw(g), m, q, byrow = TRUE)
+         B[S, ] <- ZS * b[S, , drop = FALSE]
+       } else {
+-        for (a in seq_len(m)) b[S[a], ] <- backsolve(Uprior, stats::rnorm(q))
++        for (a in seq_len(m)) {
++          b[S[a], ] <- if (grid) backsolve(chol(Uinv / rs2[S[a]]), stats::rnorm(q)) else
++            backsolve(Uprior, stats::rnorm(q))
++        }
+         B[S, ] <- 0
+       }
+     }
+@@ -192,7 +206,18 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+       aj <- alpha[group0[j] + 1L]
+       r <- as.numeric(ref_partial_resid(X, Y, B, j))
+       cj <- sum(X[, j]^2)
+-      sys <- function(z) ref_gauss(cj * Om * outer(z, z) + Uinv / s2, z * as.numeric(Om %*% r))
++      sys <- function(z, s2j = s2) {
++        ref_gauss(cj * Om * outer(z, z) + Uinv / s2j, z * as.numeric(Om %*% r))
++      }
++      # l(M, g_k) for every grid scale, through the full q x q system.
++      lk <- function(z) vapply(sgrid, function(g) ref_lml(sys(z, g)) - lml0_g(g), numeric(1))
++      lse <- function(x) max(x) + log(sum(exp(x - max(x))))
++      draw_zeta <- function(z) {
++        if (sum(z) == 0) return(ref_categorical(phi))
++        lw <- log(phi) + lk(z)
++        pw <- exp(lw - max(lw))
++        ref_categorical(pw / sum(pw))
++      }
+       om <- omega[j, ]
+       if (pattern > 0 && one_trait) {
+         # Section 4.2c: one trait at a time; the empty pattern is "excluded".
+@@ -200,13 +225,17 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+           gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
+           om <- rep(0, q)
+           if (gamma[j] == 1) om <- ref_prior_pattern_direct(pattern, st$pi_omega, w, q, pt)
++          if (grid) zeta[j] <- ref_categorical(phi)
+         } else {
+           pg <- st$pi_gamma[j]
+           lpr <- function(z) {
+             k <- sum(z)
+             if (k == 0) log1p(-pg) else log(pg) + lprior[sum(z * 2^(seq_len(q) - 1))]
+           }
+-          lml <- function(z) if (sum(z) == 0) 0 else ref_lml(sys(z)) - lml0
++          lml <- function(z) {
++            if (sum(z) == 0) return(0)
++            if (grid) lse(log(phi) + lk(z)) else ref_lml(sys(z)) - lml0
++          }
+           zc <- gamma[j] * om
+           for (k in seq_len(q)) {
+             z1 <- zc; z1[k] <- 1
+@@ -215,6 +244,7 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+           }
+           gamma[j] <- as.numeric(sum(zc) > 0)
+           om <- zc
++          if (grid) zeta[j] <- draw_zeta(zc)
+         }
+       } else if (pattern > 0) {
+         # Section 4.2b, through the full q x q system as a check on the C++.
+@@ -222,15 +252,19 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+           gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
+           om <- rep(0, q)
+           if (gamma[j] == 1) om <- ref_bits(ref_categorical(c(0, exp(lprior))), q)
++          if (grid) zeta[j] <- ref_categorical(phi)
+         } else {
+           pg <- st$pi_gamma[j]
+           lw <- c(log1p(-pg), vapply(seq_len(2^q - 1), function(m) {
+-            log(pg) + lprior[m] + ref_lml(sys(ref_bits(m, q))) - lml0
++            zm <- ref_bits(m, q)
++            l <- if (grid) lse(log(phi) + lk(zm)) else ref_lml(sys(zm)) - lml0
++            log(pg) + lprior[m] + l
+           }, numeric(1)))
+           pw <- exp(lw - max(lw))
+           m <- ref_categorical(pw / sum(pw))
+           gamma[j] <- as.numeric(m > 0)
+           om <- ref_bits(m, q)
++          if (grid) zeta[j] <- draw_zeta(om)
+         }
+       } else if (aj == 0) {
+         gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
+@@ -249,7 +283,8 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+       }
+       omega[j, ] <- om
+       z <- aj * gamma[j] * om
+-      b[j, ] <- draw_row(z, r, cj, Om, s2)
++      if (grid) rs2[j] <- sgrid[zeta[j] + 1]
++      b[j, ] <- draw_row(z, r, cj, Om, rs2[j])
+       B[j, ] <- z * b[j, ]
+     }
+   } else {
+@@ -298,16 +333,29 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+       I <- which(Z[j, ] == 0)
+       if (!length(I)) next
+       if (!length(M)) {
+-        b[j, ] <- backsolve(chol(Uinv / s2), stats::rnorm(q))
++        b[j, ] <- backsolve(chol(Uinv / rs2[j]), stats::rnorm(q))
+         next
+       }
+       OII <- Uinv[I, I, drop = FALSE]
+       mean <- -solve(OII, Uinv[I, M, drop = FALSE] %*% b[j, M])
+-      b[j, I] <- as.numeric(mean) + backsolve(chol(OII / s2), stats::rnorm(length(I)))
++      b[j, I] <- as.numeric(mean) + backsolve(chol(OII / rs2[j]), stats::rnorm(length(I)))
+     }
+     b
+   }
+-  if (bitwAnd(collapse, 1L)) {
++  if (grid) {
++    # Scale weights, with the labels and rows of inactive predictors
++    # integrated out (section 4.5d).
++    act <- rowSums(Z != 0) > 0
++    cnt <- tabulate(zeta[act] + 1, length(sgrid))
++    for (k in seq_along(sgrid)) phi[k] <- stats::rgamma(1, pr$scale_conc + cnt[k], 1)
++    phi <- phi / sum(phi)
++    for (j in which(!act)) {
++      zeta[j] <- ref_categorical(phi)
++      rs2[j] <- sgrid[zeta[j] + 1]
++      b[j, ] <- backsolve(chol(Uinv / rs2[j]), stats::rnorm(q))
++    }
++    s2 <- sum(phi * sgrid)
++  } else if (bitwAnd(collapse, 1L)) {
+     # (s2, b_inactive) as one block (section 4.5b).
+     nact <- sum(Z != 0)
+     quad <- 0
+@@ -316,22 +364,24 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+       if (length(M)) quad <- quad + sum(b[j, M] * solve(Ush[M, M, drop = FALSE], b[j, M]))
+     }
+     s2 <- 1 / stats::rgamma(1, pr$s2[1] + 0.5 * nact, rate = pr$s2[2] + 0.5 * quad)
++    rs2[] <- s2
+     b <- redraw_inactive(b)
+   } else {
+     # s2 (section 4.5).
+     s2 <- 1 / stats::rgamma(1, pr$s2[1] + 0.5 * p * q,
+                             rate = pr$s2[2] + 0.5 * sum((b %*% Uinv) * b))
++    rs2[] <- s2
+   }
+   if (slab == 2) {
+     # lambda on its grid (section 4.5c).
+     cl1 <- bitwAnd(collapse, 1L) > 0
+     lp <- vapply(pr$lambda_grid, function(lam) {
+-      Ug <- s2 * slab_U(lam)
++      U0 <- slab_U(lam)
+       tot <- 0
+       for (j in seq_len(p)) {
+-        M <- if (cl1) which(Z[j, ] != 0) else seq_len(q)
++        M <- if (cl1 || grid) which(Z[j, ] != 0) else seq_len(q)
+         if (!length(M)) next
+-        Lc <- t(chol(Ug[M, M, drop = FALSE]))
++        Lc <- t(chol(rs2[j] * U0[M, M, drop = FALSE]))
+         y <- forwardsolve(Lc, b[j, M])
+         tot <- tot - 0.5 * sum(y^2) - sum(log(diag(Lc)))
+       }
+@@ -341,12 +391,13 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+     lambda <- pr$lambda_grid[ref_categorical(pw / sum(pw)) + 1L]
+     Ush <- slab_U(lambda)
+     Uinv <- solve(Ush)
+-    if (cl1) b <- redraw_inactive(b)
++    if (cl1 || grid) b <- redraw_inactive(b)
+   }
+   # Sigma (section 4.6; 4.6b for slab = "diag" / "mix"), Bartlett
+   # decomposition of Omega ~ W(df, S^{-1}).
+   E <- Y - X %*% B
+-  S <- pr$Sigma_scale + crossprod(E) + if (slab == 0) crossprod(b) / s2 else 0
++  S <- pr$Sigma_scale + crossprod(E) +
++    if (slab == 0 && grid) crossprod(b, b / rs2) else if (slab == 0) crossprod(b) / s2 else 0
+   S <- (S + t(S)) / 2
+   df <- pr$Sigma_df + n + if (slab == 0) p else 0
+   L <- t(chol(solve(S)))
+@@ -453,5 +504,6 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
+ 
+   list(b = b, B = B, W = crossprod(X, Y - X %*% B), Sigma = Sigma, Omega = Om, omega = omega,
+        alpha = alpha, gamma = gamma, d = d, chi = chi, pi_gamma = pi_gamma, s2 = s2,
+-       pi_alpha = pi_alpha, pi_omega = pi_omega, lambda = lambda, w = w, pi_trait = pt)
++       pi_alpha = pi_alpha, pi_omega = pi_omega, lambda = lambda, w = w, pi_trait = pt,
++       zeta = zeta, phi = phi)
+ }
+diff --git a/docs/derivations.md b/docs/derivations.md
+index e4a6ccb..7ec3ba2 100644
+--- a/docs/derivations.md
++++ b/docs/derivations.md
+@@ -155,6 +155,33 @@ were partially correlated. A single locus barely identifies $\lambda$: its
+ posterior stayed close to the uniform prior. `"sigma"` therefore stays the
+ default.
+ 
++## 2d. Scale grid (`mvbash_priors(s2_grid = )`)
++
++With one shared $s^2$, the slab width is learned from the handful of active
++cells only, and one width has to serve every effect. When a locus has strong
++and weak effects together, a narrow slab over-shrinks the strong ones (the
++leftover signal leaks to correlated predictors) and a wide one misses the
++weak ones. The scale grid gives each predictor its own scale on a fixed grid:
++
++$$
++b_j\mid\zeta_j\sim N_q(0,\ g_{\zeta_j}U),\qquad \zeta_j\overset{iid}\sim Cat(\phi),\qquad
++\phi\sim Dirichlet(c,\dots,c),
++$$
++
++with $g_1<\dots<g_K$ fixed. This is the scale mixture of the adaptive-shrinkage
++methods ash and mashr (Stephens 2017; Urbut et al. 2019), used here as the
++slab of a spike-and-slab prior. There is no $s^2$ left to estimate. A grid of
++one value, $K=1$, is a fixed $s^2$. `fit$draws$s2` then records
++$\sum_k\phi_kg_k$, the prior mean scale.
++
++`s2_grid = "auto"` spans $g\,\bar c$ from `s2_grid_min` (default 1) to
++$4\max_{jk}z_{jk}^2$ in steps of 2. Here $\bar c$ is the mean of $x_j^\top x_j$
++(about $n$ for standardized $X$), and $z_{jk}^2=(x_j^\top y_k)^2/(c_j\hat\sigma_k^2)$
++is the marginal chi-square with $\hat\sigma_k^2=y_k^\top y_k/(n-1)$. For one
++trait, the maximum-likelihood $g\bar c$ of a single effect is about $z^2-1$,
++so the grid covers every effect the data can show. It needs a pattern prior:
++the scale enters through the pattern step of §4.2d.
++
+ ## 3. Joint posterior
+ 
+ $$
+@@ -345,6 +372,35 @@ otherwise. On the benchmark designs both were equally accurate. The joint
+ step was more stable from run to run, but cost 1.2–4.8× more at $q=4$–$8$
+ (`legacy/sim/benchmark_pattern_update.md`).
+ 
++### 4.2d Pattern step with a scale grid
++
++For a pattern $M$ let $U_{MM}=LL^\top$, and let
++$c_jL^\top\Omega_{MM}L=Q\Lambda Q^\top$ ($\Lambda=\mathrm{diag}(\lambda_i)$)
++and $u=Q^\top L^\top h_M$. With $V_{MM}=gU_{MM}$, the precision of §4.2b is
++$P_M=L^{-\top}(Q\Lambda Q^\top+I/g)L^{-1}$, so
++
++$$
++\ell_j(M,g)=\tfrac12\sum_i\frac{u_i^2\,g}{1+g\lambda_i}-\tfrac12\sum_i\log(1+g\lambda_i).
++$$
++
++One eigendecomposition of an $|M|\times|M|$ matrix gives $\ell_j(M,g_k)$ for
++every $k$ in $O(K|M|)$, so a grid of $K$ values costs about as much as one
++Cholesky factor. $\zeta_j$ is integrated out of the pattern step:
++
++$$
++P(z_j=M\mid\cdot)\propto\pi^{(\gamma)}_jp(M)\sum_k\phi_ke^{\ell_j(M,g_k)},\qquad
++P(\zeta_j=k\mid z_j=M,\cdot)\propto\phi_ke^{\ell_j(M,g_k)}.
++$$
++
++The joint step (§4.2b) draws $z_j$ from these $2^q$ probabilities and then
++$\zeta_j$ given $z_j$. The single-trait step (§4.2c) flips traits under the
++same marginal and then draws $\zeta_j$. If $z_j=\emptyset$, or the group is
++excluded, $\zeta_j$ is drawn from $\phi$. Then $b_j$ is drawn as in §4.1 with
++$s^2=g_{\zeta_j}$. Each step is an exact draw (or a Gibbs sweep) of
++$p(z_j,\zeta_j\mid\cdot\setminus b_j)$ followed by $b_j$, so the argument of
++§4.2 applies. The group step (§4.3) uses the prior precision
++$\mathrm{blockdiag}(U^{-1}/g_{\zeta_j})$ at the current labels.
++
+ ### 4.3 Collapsed group step: $(\alpha_g, b_S)$ for a group $S$
+ 
+ For a group with rows $S$ ($m=|S|$), stack $v=\mathrm{vec}_{row}(b_S)$ (entry
+@@ -441,6 +497,24 @@ for $s^2$ in §4.5b, and redrawn from $N(0,s^2U(\lambda))$ given the active
+ ones afterwards. Otherwise $M_j=\{1..q\}$ for all rows. Either way, it is an exact draw from a
+ discrete conditional, using one uniform.
+ 
++### 4.5d Scale weights $\phi$ (scale grid)
++
++Only the predictors with an active cell carry information on $\phi$. The
++labels and effect rows of the others do not enter the likelihood. As in
++§4.5b, they are integrated out:
++
++$$
++\phi\mid\zeta_{\mathcal A}\sim Dirichlet(c+n_1,\dots,c+n_K),\qquad
++n_k=\#\{j\in\mathcal A:\zeta_j=k\},
++$$
++
++where $\mathcal A$ is the set of predictors with $z_j\ne\emptyset$. Then, for
++$j\notin\mathcal A$, $\zeta_j\sim\phi$ and $b_j\sim N(0,g_{\zeta_j}U)$. This
++replaces §4.5–4.5b. The Dirichlet is drawn as normalized Gamma variables.
++With `slab = "mix"`, §4.5c uses $g_{\zeta_j}$ for row $j$ and always integrates
++out the inactive cells. With `slab = "sigma"`, $s^{-2}b^\top b$ in §4.6
++becomes $\sum_jb_jb_j^\top/g_{\zeta_j}$.
++
+ ### 4.6 Residual covariance $\Sigma$
+ 
+ Collecting the powers of $|\Sigma|$ ($n$ from the likelihood, $p$ from the
+@@ -703,6 +777,18 @@ about 35% at q = 4 but 2.7× at q = 6 (`legacy/sim/benchmark_pattern_update.md`)
+      the large-group fallback. Their test functions include $\pi_1$, $\pi_2$
+      and the per-trait counts $\sum_j\omega_{j1}$, $\sum_j\omega_{j2}$.
+ 
++8. **Scale grid** (`test-scale-grid.R`, `test-geweke.R`).
++   * The C++ and R reference sweeps agree for every pattern prior, both
++     pattern updates, the `"sigma"` and `"mix"` slabs, and the large-group
++     fallback. The reference evaluates $\ell_j(M,g_k)$ through the full
++     $q\times q$ system at each scale, so the agreement also checks the
++     eigen form of §4.2d.
++   * Geweke tests pass for grids of three values (size, independent and
++     trait priors, joint and single updates, fallback) and for a one-point
++     grid.
++   * A one-point grid gives the same inclusion frequencies as an $s^2$
++     prior concentrated at that value.
++
+ ## 7. Sensitivity to the $s^2$ prior
+ 
+ The posterior of $s^2$ is informed only by the currently selected effects:
+@@ -731,6 +817,16 @@ the default. The paper's remedy is Monte Carlo
+ EM for $\nu$ in $IG(1,\nu)$: $\nu^{(m)}=1/E_{\nu^{(m-1)}}[s^{-2}\mid Y]$
+ (`mcem_nu()`).
+ 
++**Learned, fixed or a grid** (`legacy/sim/benchmark_s2_grid.md`, six designs
++including heavy-tailed effect sizes, 30 datasets each).
++* With a pattern prior, the default $IG(1,0.1)$ behaved like a fixed
++  $n s^2\approx 25$. Fixing $s^2$ elsewhere only moved along a power–false-positive
++  frontier. $ns^2=5$ gained 4 points of power, with 3× the false positives
++  and 4 points less exact-subset recovery on the selected SNPs.
++* The scale grid (§2d) was the one prior that improved on that frontier:
++  2 points more power and 3 points more exact subsets over all causal SNPs.
++  The largest non-causal PIP rose from 0.21 to 0.36.
++
+ ## 8. Posterior inference
+ 
+ * **PIP** ([M] eq. 10): $P(\bigcup_k\{\beta_{jk}\neq0\}\mid Y)$. **Trait
+diff --git a/legacy/sim/benchmark_s2_grid.R b/legacy/sim/benchmark_s2_grid.R
+new file mode 100644
+index 0000000..461d0f5
+--- /dev/null
++++ b/legacy/sim/benchmark_s2_grid.R
+@@ -0,0 +1,135 @@
++# Benchmark of the slab scale: learned s2 vs fixed s2 vs a grid scale mixture.
++#
++# Designs (n = 500, p = 100, rho_Y = 0.66, sigma2_Y = 8, true subset sizes
++# uniform on 1..q, heterogeneous effects). s2 is the genotype-scale effect
++# variance of simulate_mvbash() (b ~ N(0, s2 Sigma)); on the standardized
++# scale used by mvbash() it is about 0.365 * s2.
++#   homog-strong  q = 4, 5 causal in 5 groups, s2 = 0.05 for every causal SNP
++#   homog-weak    q = 4, 5 causal in 5 groups, s2 = 0.015
++#   one-strong    q = 4, 5 causal in 5 groups, s2 = 0.015, but the first causal
++#                 SNP's effects are multiplied by 4 (s2 = 0.24)
++#   mixed         q = 4, 5 causal in 5 groups, each causal SNP has s2 = 0.2
++#                 with probability 0.3 and 0.01 otherwise (heavy-tailed)
++#   ld-cluster    q = 4, 10 causal in 3 groups, s2 = 0.015, two of them x4
++#   q6-mixed      q = 6, like "mixed" (single-trait pattern updates)
++#
++# Methods (all with the default "size" pattern prior and "sigma" slab):
++#   IG(1,0.1)     the current default, s2 learned
++#   IG(2,0.1)     s2 learned, shape 2
++#   g=5..100      s2 fixed at g / (n - 1), i.e. n s2 = g
++#   grid          s2_grid = "auto" (scale mixture from g = 1; needs the scale-grid code)
++#   grid g>=5/10  the same with s2_grid_min = 5 or 10
++# Without the s2_grid argument (Stage 1, old code), fixed s2 is emulated with
++# IG(1e6, 1e6 s0) and the grid methods are skipped.
++#
++# Each dataset gets one fit per method: 3000 iterations, 1000 burn-in, one
++# chain, same seed. Scored on AUC, power and FDP at BFDR 5%, the largest
++# non-causal PIP, model size, and MAP exact-subset recovery on the causal
++# SNPs selected at BFDR 5% by the IG(1,0.1) fit (a common set).
++#
++# Run from the package root:
++#   Rscript legacy/sim/benchmark_s2_grid.R [reps] [cores] [pkg_dir] [out]
++
++args <- commandArgs(trailingOnly = TRUE)
++reps <- if (length(args) >= 1) as.integer(args[1]) else 30L
++cores <- if (length(args) >= 2) as.integer(args[2]) else 20L
++pkg <- if (length(args) >= 3) args[3] else "."
++out <- if (length(args) >= 4) args[4] else "legacy/sim/benchmark_s2_grid.rds"
++suppressMessages(devtools::load_all(pkg, quiet = TRUE))
++has_grid <- "s2_grid" %in% names(formals(mvbash_priors))
++
++designs <- list(
++  list(id = 1, name = "homog-strong", q = 4, s2 = 0.05, n_causal = 5, groups = 5, mod = "none"),
++  list(id = 2, name = "homog-weak", q = 4, s2 = 0.015, n_causal = 5, groups = 5, mod = "none"),
++  list(id = 3, name = "one-strong", q = 4, s2 = 0.015, n_causal = 5, groups = 5, mod = "one"),
++  list(id = 4, name = "mixed", q = 4, s2 = 0.01, n_causal = 5, groups = 5, mod = "mixed"),
++  list(id = 5, name = "ld-cluster", q = 4, s2 = 0.015, n_causal = 10, groups = 3, mod = "two"),
++  list(id = 6, name = "q6-mixed", q = 6, s2 = 0.01, n_causal = 5, groups = 5, mod = "mixed"))
++
++make_data <- function(ds, rep) {
++  set.seed(5000 * ds$id + rep)
++  sim <- simulate_mvbash(n = 500, p = 100, q = ds$q, n_causal = ds$n_causal,
++                         causal_groups = ds$groups, heterogeneous = TRUE,
++                         subset_sizes = seq_len(ds$q), s2 = ds$s2, sigma2_Y = 8)
++  f <- rep(1, length(sim$causal))
++  if (ds$mod == "one") f[1] <- 4
++  if (ds$mod == "two") f[sample.int(length(f), 2)] <- 4
++  if (ds$mod == "mixed") f[stats::runif(length(f)) < 0.3] <- sqrt(0.2 / 0.01)
++  Bn <- sim$B
++  Bn[sim$causal, ] <- Bn[sim$causal, , drop = FALSE] * f
++  sim$Y <- sim$Y + sim$X %*% (Bn - sim$B)
++  sim$B <- Bn
++  sim$scale <- stats::setNames(f^2 * ds$s2, sim$causal)
++  sim
++}
++
++n_obs <- 500
++fixed_prior <- function(g) {
++  s0 <- g / (n_obs - 1)
++  if (has_grid) mvbash_priors(s2_grid = s0) else mvbash_priors(s2 = c(1e6, 1e6 * s0))
++}
++methods <- list(
++  "IG(1,0.1)" = function() mvbash_priors(),
++  "IG(2,0.1)" = function() mvbash_priors(s2 = c(2, 0.1)),
++  "g=5" = function() fixed_prior(5), "g=10" = function() fixed_prior(10),
++  "g=25" = function() fixed_prior(25), "g=50" = function() fixed_prior(50),
++  "g=100" = function() fixed_prior(100))
++if (has_grid) {
++  methods[["grid"]] <- function() mvbash_priors(s2_grid = "auto")
++  methods[["grid g>=5"]] <- function() mvbash_priors(s2_grid = "auto", s2_grid_min = 5)
++  methods[["grid g>=10"]] <- function() mvbash_priors(s2_grid = "auto", s2_grid_min = 10)
++}
++if (nzchar(Sys.getenv("S2_METHODS"))) methods <- methods[strsplit(Sys.getenv("S2_METHODS"), ",")[[1]]]
++
++auc <- function(score, truth) {
++  r <- rank(score)
++  n1 <- sum(truth)
++  n0 <- length(truth) - n1
++  (sum(r[truth]) - n1 * (n1 + 1) / 2) / (n1 * n0)
++}
++
++one <- function(ds, rep) {
++  sim <- make_data(ds, rep)
++  pn <- colnames(sim$X)
++  is_c <- pn %in% sim$causal
++  code_of <- function(lbl) vapply(strsplit(lbl, "+", fixed = TRUE),
++                                  function(tr) sum(2^(match(tr, colnames(sim$Y)) - 1)), numeric(1))
++  truth <- code_of(vapply(sim$subsets[sim$causal], paste, character(1), collapse = "+"))
++  rows <- list()
++  sel_ref <- NULL
++  for (m in names(methods)) {
++    set.seed(17 + rep)
++    fit <- mvbash(sim$Y, sim$X, sim$group, sim$A, n_iter = 3000, burnin = 1000,
++                  priors = methods[[m]](), keep_data = FALSE)
++    sel <- selected(fit, 0.05)
++    if (is.null(sel_ref)) sel_ref <- sel
++    pp <- pip(fit)
++    bs <- best_subset(fit, predictors = sim$causal)
++    rows[[m]] <- data.frame(
++      design = ds$name, rep = rep, method = m, snp = sim$causal, scale = sim$scale,
++      sel_ref = sim$causal %in% sel_ref, sel_own = sim$causal %in% sel,
++      exact = code_of(bs$best_subset) == truth, pip = pp[sim$causal],
++      auc = auc(pp, is_c), power = mean(sim$causal %in% sel),
++      fdp = if (length(sel)) mean(!sel %in% sim$causal) else 0,
++      n_fp = sum(!sel %in% sim$causal), max_null = max(pp[!is_c]),
++      size = mean(apply(fit$draws$B != 0, 3, sum)), true_size = sum(sim$B != 0),
++      s2 = mean(fit$draws$s2), secs = fit$settings$runtime)
++  }
++  do.call(rbind, rows)
++}
++
++RNGkind("L'Ecuyer-CMRG")
++jobs <- expand.grid(d = seq_along(designs), rep = seq_len(reps))
++t0 <- Sys.time()
++res <- parallel::mclapply(seq_len(nrow(jobs)), function(k) try(one(designs[[jobs$d[k]]], jobs$rep[k])),
++                          mc.cores = cores, mc.preschedule = FALSE)
++bad <- vapply(res, inherits, logical(1), "try-error")
++if (any(bad)) {
++  message(sum(bad), " failed; first error:")
++  print(res[bad][[1]])
++}
++d <- do.call(rbind, res[!bad])
++d$design <- factor(d$design, vapply(designs, `[[`, character(1), "name"))
++d$method <- factor(d$method, names(methods))
++saveRDS(d, out)
++message("done in ", round(as.numeric(Sys.time() - t0, units = "mins"), 1), " min")
+diff --git a/legacy/sim/summarize_benchmark_s2_grid.R b/legacy/sim/summarize_benchmark_s2_grid.R
+new file mode 100644
+index 0000000..3fc01c4
+--- /dev/null
++++ b/legacy/sim/summarize_benchmark_s2_grid.R
+@@ -0,0 +1,62 @@
++# Tables for benchmark_s2_grid.R. Usage:
++#   Rscript legacy/sim/summarize_benchmark_s2_grid.R [rds] > legacy/sim/benchmark_s2_grid_tables.md
++args <- commandArgs(trailingOnly = TRUE)
++f <- if (length(args)) args[1] else "legacy/sim/benchmark_s2_grid.rds"
++d <- readRDS(f)
++methods <- levels(d$method)
++# One row per fit for the dataset-level metrics.
++fits <- d[!duplicated(d[c("design", "rep", "method")]), ]
++
++md <- function(m, title, digits = 3) {
++  cat("\n### ", title, "\n\n", sep = "")
++  m <- as.matrix(m)
++  cat("| |", paste(colnames(m), collapse = " | "), "|\n")
++  cat("|---|", paste(rep("---", ncol(m)), collapse = "|"), "|\n")
++  for (i in seq_len(nrow(m))) {
++    cat("|", rownames(m)[i], "|", paste(formatC(m[i, ], format = "f", digits = digits), collapse = " | "), "|\n")
++  }
++}
++tab <- function(dd, v) {
++  out <- sapply(methods, function(m) tapply(dd[[v]][dd$method == m], dd$design[dd$method == m], mean))
++  rbind(out, pooled = colMeans(out))
++}
++
++cat("# s2 benchmark: learned vs fixed vs scale grid\n\n")
++cat("Datasets per design:", length(unique(fits$rep)), "\n")
++md(tab(fits, "auc"), "SNP AUC")
++md(tab(fits, "power"), "Power at BFDR 5%")
++md(tab(fits, "fdp"), "Empirical FDP at BFDR 5%")
++md(tab(fits, "n_fp"), "False positives per dataset at BFDR 5%", 2)
++md(tab(fits, "max_null"), "Largest non-causal PIP")
++fits$size_ratio <- fits$size / fits$true_size
++md(tab(fits, "size_ratio"), "Posterior model size / true number of nonzero cells", 2)
++md(tab(d[d$sel_ref, ], "exact"), "Exact subset recovery (MAP), causal SNPs selected by IG(1,0.1)")
++md(tab(d, "exact"), "Exact subset recovery (MAP), all causal SNPs")
++md(tab(d, "pip"), "Mean PIP of causal SNPs")
++md(tab(fits, "secs"), "Run time per fit (s)", 1)
++
++# Strong vs weak causal SNPs (heavy-tailed designs): PIP by true scale.
++het <- d[d$design %in% c("one-strong", "mixed", "ld-cluster", "q6-mixed"), ]
++het$kind <- ifelse(het$scale >= 0.1, "strong", "weak")
++cat("\n### Mean PIP of causal SNPs by true effect scale (heavy-tailed designs)\n\n")
++cat("| |", paste(methods, collapse = " | "), "|\n|---|", paste(rep("---", length(methods)), collapse = "|"), "|\n")
++for (k in c("strong", "weak")) {
++  v <- sapply(methods, function(m) mean(het$pip[het$method == m & het$kind == k]))
++  cat("|", k, "|", paste(formatC(v, format = "f", digits = 3), collapse = " | "), "|\n")
++}
++
++# Paired differences against the current default, pooled over designs.
++ref <- methods[1]
++cat("\n### Paired difference vs ", ref, " (mean and SE over datasets)\n\n", sep = "")
++cat("| method | AUC | power | false positives | exact (selected) |\n|---|---|---|---|---|\n")
++key <- function(x) paste(x$design, x$rep)
++for (m in methods[-1]) {
++  a <- fits[fits$method == m, ]
++  b <- fits[fits$method == ref, ][match(key(a), key(fits[fits$method == ref, ])), ]
++  s <- d[d$method == m & d$sel_ref, ]
++  t0 <- d[d$method == ref & d$sel_ref, ]
++  t0 <- t0[match(paste(key(s), s$snp), paste(key(t0), t0$snp)), ]
++  f1 <- function(x) sprintf("%+.3f (%.3f)", mean(x), sd(x) / sqrt(length(x)))
++  cat("|", m, "|", f1(a$auc - b$auc), "|", f1(a$power - b$power), "|", f1(a$n_fp - b$n_fp), "|",
++      f1(s$exact - t0$exact), "|\n")
++}
+diff --git a/man/mvbash_priors.Rd b/man/mvbash_priors.Rd
+index 872f809..d0a8ef0 100644
+--- a/man/mvbash_priors.Rd
++++ b/man/mvbash_priors.Rd
+@@ -14,7 +14,10 @@ mvbash_priors(
+   Sigma_scale = NULL,
+   pattern = c("size", "paper", "independent", "trait"),
+   size_conc = 1,
+-  slab = c("sigma", "diag", "mix")
++  slab = c("sigma", "diag", "mix"),
++  s2_grid = NULL,
++  s2_grid_min = 1,
++  scale_conc = 1
+ )
+ }
+ \arguments{
+@@ -47,6 +50,18 @@ weights (\code{pattern = "size"} only).}
+ 
+ \item{slab}{Covariance shape of the effect prior: \code{"sigma"} (default),
+ \code{"diag"} or \code{"mix"}; see Slab.}
++
++\item{s2_grid}{\code{NULL} (default) to learn one shared \eqn{s^2} with the
++prior \code{s2}; a positive number to fix \eqn{s^2} at that value; a vector of
++values, or \code{"auto"}, for a scale mixture over that grid. See Scale grid.
++Not available with \code{pattern = "paper"}.}
++
++\item{s2_grid_min}{Smallest value of the \code{"auto"} grid, as \eqn{g = c s^2}
++with \eqn{c} the mean of \eqn{x_j^\top x_j} (about \eqn{n} for
++standardized \code{X}).}
++
++\item{scale_conc}{Concentration of the Dirichlet prior on the weights of the
++scale grid.}
+ }
+ \value{
+ A list of class \code{mvbash_priors}.
+@@ -154,6 +169,39 @@ In simulations (\code{legacy/sim/benchmark_slabs.md} in the source repository)
+ neither \code{"diag"} nor \code{"mix"} beat the default, even when the true effects
+ were uncorrelated across traits. A single locus carries little information
+ about \eqn{\lambda}.
++}
++
++\section{Scale grid}{
++
++By default one shared slab scale \eqn{s^2} is learned with the prior
++\code{s2}. \code{s2_grid} replaces it (\code{docs/derivations.md}, section 2d):
++\itemize{
++\item a single value fixes \eqn{s^2};
++\item several values, or \code{"auto"}, give each predictor its own scale
++\eqn{g_{\zeta_{gj}}} from the grid, with weights
++\eqn{\phi \sim Dirichlet(c)} (\eqn{c} = \code{scale_conc}). This is the
++scale mixture of ash and mashr, used as the slab. The scale is
++integrated out of the pattern step, at about the cost of one scale.
++}
++
++\code{"auto"} spans \eqn{g = n s^2} from \code{s2_grid_min} to four times the largest
++marginal chi-square, in steps of 2. \code{fit$draws$scale_w} holds the weights,
++and \code{fit$draws$s2} the prior mean scale \eqn{\sum_k \phi_k g_k}.
++
++In simulations (\code{legacy/sim/benchmark_s2_grid.md}) fixing \eqn{s^2} gave
++no gain: the default behaves like a fixed \eqn{n s^2 \approx 25}, and
++other values only trade power against false positives.
++
++\code{"auto"} was the one choice that did better:
++\itemize{
++\item 2 points more power at BFDR 5\%;
++\item 3 points more exact trait subsets over all causal predictors, mostly
++weak ones in designs with mixed effect sizes;
++\item but a larger largest non-causal PIP (0.36 vs 0.21) and about 25\% more
++run time at \eqn{q = 4}.
++}
++
++It needs a pattern prior other than \code{"paper"}.
+ 
+ Singleton groups have \eqn{\alpha_g} fixed at 1 (Remark 7 of the paper:
+ for a singleton \eqn{\alpha_g} and \eqn{\gamma_{gj}} play the same role) and
+diff --git a/src/mvbash_kernels.cpp b/src/mvbash_kernels.cpp
+index d78e296..b6921b0 100644
+--- a/src/mvbash_kernels.cpp
++++ b/src/mvbash_kernels.cpp
+@@ -14,7 +14,11 @@
+ // The slab (section 2c) is b_j ~ N(0, s2 U) with U = Sigma (slab = 0, the
+ // paper), U = D = diag(S_Y) (1) or U = (1 - lambda) D + lambda S_Y (2), where
+ // S_Y is the sample covariance of Y, fixed, and lambda has a uniform prior on
+-// a grid. Everywhere below, Uinv / s2 is the prior precision of b_j.
++// a grid. Everywhere below, Uinv / s2_j is the prior precision of b_j, where
++// s2_j = s2 for every row (one shared, learned s2) or, with a scale grid
++// (section 2d, pattern models only), s2_j = g_{zeta_j}: each row has its own
++// scale label zeta_j on a fixed grid g_1 < ... < g_K with weights
++// phi ~ Dirichlet(c). A grid of one value is a fixed s2.
+ //
+ // Every update works on sufficient statistics. The sampler keeps
+ //   W = X'E = X'Y - X'X B   (p x q)
+@@ -88,6 +92,9 @@ struct Priors {
+   arma::vec lambda_grid;
+   int pattern;        // 0 = paper, 1 = independent, 2 = size, 3 = trait
+   double size_conc;   // Dirichlet concentration of the size weights (pattern = 2)
++  arma::vec sgrid;    // scale grid (section 2d); empty = one shared, learned s2
++  double sconc;       // Dirichlet concentration of the scale weights
++  bool grid() const { return sgrid.n_elem > 0; }
+   double s2_a, s2_b, pa_a, pa_b, po_a, po_b, nu0;
+   arma::vec d_mean, d_var;
+   arma::mat Psi;
+@@ -101,6 +108,8 @@ struct State {
+   arma::mat U, Uinv;    // slab covariance shape and its inverse (derived, not stored)
+   arma::vec w;          // size weights (pattern = 2)
+   arma::vec pt;         // trait rates pi_k (pattern = 3)
++  arma::vec zeta, phi;  // scale labels (0-based) and weights (scale grid)
++  arma::vec rs2;        // prior scale s2_j of each row (derived, not stored)
+   arma::mat rb_sum;     // running sum of pattern probabilities, p x 2^q (pattern > 0)
+   double rb_n;          // number of iterations in rb_sum
+ };
+@@ -147,6 +156,8 @@ Priors read_priors(const Rcpp::List& L) {
+     pr.lambda_grid = Rcpp::as<arma::vec>(L["lambda_grid"]);
+   }
+   pr.size_conc = L.containsElementNamed("size_conc") ? Rcpp::as<double>(L["size_conc"]) : 1.0;
++  if (L.containsElementNamed("scale_grid")) pr.sgrid = Rcpp::as<arma::vec>(L["scale_grid"]);
++  pr.sconc = L.containsElementNamed("scale_conc") ? Rcpp::as<double>(L["scale_conc"]) : 1.0;
+   return pr;
+ }
+ 
+@@ -180,9 +191,26 @@ State read_state(const Rcpp::List& L) {
+   if (L.containsElementNamed("rb_sum")) s.rb_sum = Rcpp::as<arma::mat>(L["rb_sum"]);
+   s.rb_n = L.containsElementNamed("rb_n") ? Rcpp::as<double>(L["rb_n"]) : 0.0;
+   s.lambda = L.containsElementNamed("lambda") ? Rcpp::as<double>(L["lambda"]) : 1.0;
++  const arma::uword p = s.b.n_rows;
++  s.zeta = L.containsElementNamed("zeta") ? Rcpp::as<arma::vec>(L["zeta"]) : arma::vec(p, arma::fill::zeros);
++  s.phi = L.containsElementNamed("phi") ? Rcpp::as<arma::vec>(L["phi"]) : arma::vec(1, arma::fill::ones);
++  s.rs2 = arma::vec(p, arma::fill::value(s.s2));
+   return s;
+ }
+ 
++// Keep the row scales s.rs2 in sync with s2 (no grid) or zeta (grid). With a
++// grid, s.s2 records the prior mean scale sum_k phi_k g_k.
++inline void set_rs2(const Priors& pr, State& s) {
++  if (!pr.grid()) {
++    s.rs2.fill(s.s2);
++    return;
++  }
++  for (arma::uword j = 0; j < s.rs2.n_elem; ++j) {
++    s.rs2[j] = pr.sgrid[static_cast<arma::uword>(s.zeta[j])];
++  }
++  s.s2 = arma::dot(s.phi, pr.sgrid);
++}
++
+ // Slab covariance shape U for slab = 1, 2 at mixing weight lambda.
+ inline arma::mat slab_U(const Priors& pr, double lambda) {
+   arma::mat D = arma::diagmat(pr.slab_cov.diag());
+@@ -216,6 +244,8 @@ Rcpp::List write_state(const State& s) {
+     Rcpp::Named("pi_omega") = s.pi_omega, Rcpp::Named("lambda") = s.lambda,
+     Rcpp::Named("w") = Rcpp::NumericVector(s.w.begin(), s.w.end()),
+     Rcpp::Named("pi_trait") = Rcpp::NumericVector(s.pt.begin(), s.pt.end()),
++    Rcpp::Named("zeta") = Rcpp::NumericVector(s.zeta.begin(), s.zeta.end()),
++    Rcpp::Named("phi") = Rcpp::NumericVector(s.phi.begin(), s.phi.end()),
+     Rcpp::Named("rb_sum") = s.rb_sum, Rcpp::Named("rb_n") = s.rb_n);
+ }
+ 
+@@ -237,11 +267,11 @@ inline void set_row(const Data& d, State& s, arma::uword j, const arma::rowvec&
+ }
+ 
+ // Section 4.1: full conditional of row j of b given z_j and everything else.
+-//   P = x_j'x_j (Omega o z z') + Uinv / s2,   h = z o (Omega r),
++//   P = x_j'x_j (Omega o z z') + Uinv / s2_j,   h = z o (Omega r),
+ // with r = X_j' (Y - X_{-j} B_{-j}) = W_j' + x_j'x_j B_j'.
+ inline void row_system(const Data& d, const State& s, arma::uword j, const arma::vec& z,
+                        const arma::vec& Omr, Gauss& g) {
+-  arma::mat P = d.dXtX[j] * (s.Omega % (z * z.t())) + s.Uinv / s.s2;
++  arma::mat P = d.dXtX[j] * (s.Omega % (z * z.t())) + s.Uinv / s.rs2[j];
+   arma::vec h = z % Omr;
+   gauss_prec(P, h, g);
+ }
+@@ -262,7 +292,7 @@ inline void group_system(const Data& d, const State& s, const arma::uvec& S,
+     for (arma::uword c = 0; c < m; ++c) {
+       arma::vec zc = ZS.row(c).t();
+       arma::mat blk = GSS(a, c) * (s.Omega % (za * zc.t()));
+-      if (a == c) blk += s.Uinv / s.s2;
++      if (a == c) blk += s.Uinv / s.rs2[S[a]];
+       P.submat(a * q, c * q, a * q + q - 1, c * q + q - 1) = blk;
+     }
+   }
+@@ -275,6 +305,70 @@ inline arma::vec prior_row(const arma::mat& Uprior) {
+   return arma::solve(arma::trimatu(Uprior), z);
+ }
+ 
++// Prior draw of row j with its own scale s2_j (cholUinv = chol(Uinv), upper).
++inline arma::vec prior_row_j(const arma::mat& cholUinv, double s2j) {
++  return std::sqrt(s2j) * prior_row(cholUinv);
++}
++
++// log sum_k exp(x_k), stable.
++inline double log_sum_exp(const arma::vec& x) {
++  const double m = x.max();
++  return m + std::log(arma::accu(arma::exp(x - m)));
++}
++
++// Section 4.2d: log marginal likelihood of pattern M at every grid scale g_k,
++// with b_j integrated out and l(0) = 0. With U_MM = L L' and the eigenvalues
++// lam, vectors Q of cj L' Omega_MM L, and u = Q' L' h_M:
++//   l(M, g) = 0.5 sum_i u_i^2 g / (1 + g lam_i) - 0.5 sum_i log(1 + g lam_i),
++// which equals the form of section 4.2b with V_MM = g U_MM. One eigen
++// decomposition serves every scale.
++inline arma::vec scale_lml(const arma::mat& OmMM, const arma::mat& LMM, const arma::vec& hM,
++                           double cj, const arma::vec& grid) {
++  arma::mat K = cj * (LMM.t() * OmMM * LMM);
++  K = 0.5 * (K + K.t());
++  arma::vec lam;
++  arma::mat Q;
++  if (!arma::eig_sym(lam, Q, K)) Rcpp::stop("Eigen decomposition failed in the scale step.");
++  lam.clamp(0.0, arma::datum::inf);
++  const arma::vec u2 = arma::square(Q.t() * (LMM.t() * hM));
++  arma::vec out(grid.n_elem);
++  for (arma::uword k = 0; k < grid.n_elem; ++k) {
++    const double g = grid[k];
++    double l = 0.0;
++    for (arma::uword i = 0; i < lam.n_elem; ++i) {
++      const double t = 1.0 + g * lam[i];
++      l += 0.5 * u2[i] * g / t - 0.5 * std::log(t);
++    }
++    out[k] = l;
++  }
++  return out;
++}
++
++// Categorical draw of a scale label from log weights log(phi) + l (one uniform).
++inline int draw_scale(const arma::vec& lphi, const arma::vec& l) {
++  arma::vec lw = lphi + l;
++  lw = arma::exp(lw - lw.max());
++  lw /= arma::accu(lw);
++  const double u = R::unif_rand();
++  double cum = 0.0;
++  for (arma::uword k = 0; k < lw.n_elem; ++k) {
++    cum += lw[k];
++    if (u < cum) return static_cast<int>(k);
++  }
++  return static_cast<int>(lw.n_elem) - 1;
++}
++
++// Scale label from its prior phi (one uniform).
++inline int draw_scale_prior(const arma::vec& phi) {
++  const double u = R::unif_rand();
++  double cum = 0.0;
++  for (arma::uword k = 0; k < phi.n_elem; ++k) {
++    cum += phi[k];
++    if (u < cum) return static_cast<int>(k);
++  }
++  return static_cast<int>(phi.n_elem) - 1;
++}
++
+ // Change in the log-likelihood when rows S of B move by Delta (section 4.4):
+ //   tr(Omega Delta' W_S) - 0.5 tr(Omega Delta' X_S'X_S Delta).
+ inline double dloglik(const arma::mat& WS, const arma::mat& GSS, const arma::mat& Omega,
+@@ -324,7 +418,7 @@ inline double trait_logprior(const arma::vec& p, const arma::vec& z, double lz)
+ struct PatternCache {
+   int q = 0, K = 0;
+   std::vector<arma::uvec> idx;
+-  std::vector<arma::mat> OmMM, VinvMM;
++  std::vector<arma::mat> OmMM, VinvMM, LMM;  // LMM = chol(U_MM), lower (scale grid)
+   arma::vec half_ldV, logprior, prior;
+ };
+ 
+@@ -339,6 +433,7 @@ void init_pattern_cache(int q, PatternCache& pc) {
+   }
+   pc.OmMM.assign(pc.K, arma::mat());
+   pc.VinvMM.assign(pc.K, arma::mat());
++  pc.LMM.assign(pc.K, arma::mat());
+   pc.half_ldV.zeros(pc.K);
+   pc.logprior.zeros(pc.K);
+   pc.prior.zeros(pc.K);
+@@ -365,11 +460,17 @@ void pattern_logprior(const State& s, const Priors& pr, PatternCache& pc) {
+   }
+ }
+ 
+-// Slab covariance blocks V_MM = s2 U_MM and their inverses.
+-void pattern_slab(const State& s, PatternCache& pc) {
++// Slab covariance blocks V_MM = s2 U_MM and their inverses; with a scale
++// grid, the Cholesky factors of U_MM instead (section 4.2d).
++void pattern_slab(const State& s, PatternCache& pc, bool grid = false) {
+   for (int m = 1; m < pc.K; ++m) {
+     const arma::uvec& M = pc.idx[m];
+     pc.OmMM[m] = s.Omega.submat(M, M);
++    if (grid) {
++      arma::mat UM = s.U.submat(M, M);
++      pc.LMM[m] = arma::chol(arma::mat(0.5 * (UM + UM.t())), "lower");
++      continue;
++    }
+     arma::mat V = s.s2 * s.U.submat(M, M);
+     pc.VinvMM[m] = arma::inv_sympd(0.5 * (V + V.t()));
+     pc.half_ldV[m] = 0.5 * arma::log_det_sympd(V);
+@@ -481,6 +582,24 @@ void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block,
+   const double lml_zero_row = -0.5 * (logdetUinv - q * std::log(s.s2));
+   arma::mat Uprior = arma::chol(s.Uinv / s.s2);
+   Gauss g;
++  // Scale grid (section 4.2d): rows have their own scale s2_j = g_{zeta_j}.
++  const bool grid = pr.grid();
++  const arma::mat cholUinv = grid ? arma::mat(arma::chol(s.Uinv)) : arma::mat();
++  const arma::vec lphi = grid ? arma::vec(arma::log(s.phi)) : arma::vec();
++  auto prior_b = [&](arma::uword j) -> arma::vec {
++    return grid ? prior_row_j(cholUinv, s.rs2[j]) : prior_row(Uprior);
++  };
++  auto set_zeta = [&](arma::uword j, int k) {
++    s.zeta[j] = k;
++    s.rs2[j] = pr.sgrid[k];
++  };
++  // l(M, g_k) for every k, for the row with Omr = Omega r (reduced form).
++  auto grid_lml = [&](const arma::vec& z, const arma::vec& Omr, double cj) -> arma::vec {
++    const arma::uvec M = arma::find(z != 0.0);
++    arma::mat UM = s.U.submat(M, M);
++    const arma::mat L = arma::chol(arma::mat(0.5 * (UM + UM.t())), "lower");
++    return scale_lml(s.Omega.submat(M, M), L, Omr.elem(M), cj, pr.sgrid);
++  };
+ 
+   // (alpha_g, b_S) for every non-singleton group (section 4.3).
+   const double lo_pa = logit(s.pi_alpha);
+@@ -502,14 +621,19 @@ void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block,
+       continue;
+     }
+     group_system(d, s, S, ZS, g);
+-    double lo = lo_pa + gauss_lml(g) - m * lml_zero_row;
++    double l0 = m * lml_zero_row;
++    if (grid) {
++      l0 = 0.0;
++      for (arma::uword a = 0; a < m; ++a) l0 += -0.5 * (logdetUinv - q * std::log(s.rs2[S[a]]));
++    }
++    double lo = lo_pa + gauss_lml(g) - l0;
+     s.alpha[k] = rbern_lo(lo);
+     if (s.alpha[k] == 1) {
+       arma::vec v = gauss_draw(g);
+       for (arma::uword a = 0; a < m; ++a) s.b.row(S[a]) = v.subvec(a * q, a * q + q - 1).t();
+       set_rows(d, s, S, ZS % s.b.rows(S));
+     } else {
+-      for (arma::uword a = 0; a < m; ++a) s.b.row(S[a]) = prior_row(Uprior).t();
++      for (arma::uword a = 0; a < m; ++a) s.b.row(S[a]) = prior_b(S[a]).t();
+       set_rows(d, s, S, arma::zeros<arma::mat>(m, q));
+     }
+   }
+@@ -529,14 +653,17 @@ void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block,
+         s.gamma[j] = rbern_lo(lo_pg);
+         om.zeros();
+         if (s.gamma[j] == 1) om = draw_prior_pattern_direct(s, pr, q);
++        if (grid) set_zeta(j, draw_scale_prior(s.phi));
+       } else {
+         const double l_ex = std::log1p(-s.pi_gamma[j]), l_in = std::log(s.pi_gamma[j]);
+         auto lprior = [&](const arma::vec& z) {
+           const int k = static_cast<int>(arma::accu(z));
+           return k == 0 ? l_ex : l_in + pattern_logprior_z(s, pr, q, z, k);
+         };
++        // With a grid the scale is integrated out: log sum_k phi_k e^{l(M, g_k)}.
+         auto lml = [&](const arma::vec& z) {
+           if (arma::accu(z) == 0.0) return 0.0;
++          if (grid) return log_sum_exp(lphi + grid_lml(z, Omr, d.dXtX[j]));
+           row_system(d, s, j, z, Omr, g);
+           return gauss_lml(g) - lml_zero_row;
+         };
+@@ -557,23 +684,41 @@ void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block,
+         }
+         s.gamma[j] = arma::accu(zc) > 0.0 ? 1.0 : 0.0;
+         om = zc;
++        if (grid) {
++          // zeta_j given the new pattern (prior if it is empty).
++          set_zeta(j, s.gamma[j] == 1 ? draw_scale(lphi, grid_lml(zc, Omr, d.dXtX[j]))
++                                      : draw_scale_prior(s.phi));
++        }
+       }
+     } else if (pr.pattern > 0) {
+-      // Section 4.2b: z_j from all 2^q patterns at once.
++      // Section 4.2b: z_j from all 2^q patterns at once (with a grid, the
++      // scale integrated out; section 4.2d), then zeta_j given z_j.
+       if (aj == 0) {
+         s.gamma[j] = rbern_lo(lo_pg);
+         om.zeros();
+         if (s.gamma[j] == 1) om = pattern_bits(draw_prior_pattern(pc), q);
+         if (accumulate) s.rb_sum(j, 0) += 1.0;
++        if (grid) set_zeta(j, draw_scale_prior(s.phi));
+       } else {
+         arma::vec lw(pc.K);
+         lw[0] = std::log1p(-s.pi_gamma[j]);
+         const double lpg = std::log(s.pi_gamma[j]);
+-        for (int m = 1; m < pc.K; ++m) lw[m] = lpg + pc.logprior[m] + pattern_lml(pc, m, Omr, d.dXtX[j]);
++        std::vector<arma::vec> lk(grid ? pc.K : 0);
++        for (int m = 1; m < pc.K; ++m) {
++          double l;
++          if (grid) {
++            lk[m] = scale_lml(pc.OmMM[m], pc.LMM[m], Omr.elem(pc.idx[m]), d.dXtX[j], pr.sgrid);
++            l = log_sum_exp(lphi + lk[m]);
++          } else {
++            l = pattern_lml(pc, m, Omr, d.dXtX[j]);
++          }
++          lw[m] = lpg + pc.logprior[m] + l;
++        }
+         const int m = draw_categorical(lw);
+         s.gamma[j] = m > 0 ? 1.0 : 0.0;
+         om = pattern_bits(m, q);
+         if (accumulate) s.rb_sum.row(j) += lw.t();
++        if (grid) set_zeta(j, m > 0 ? draw_scale(lphi, lk[m]) : draw_scale_prior(s.phi));
+       }
+     } else if (aj == 0) {
+       s.gamma[j] = rbern_lo(lo_pg);
+@@ -688,6 +833,7 @@ void update_s2(const Data& d, State& s, const Priors& pr) {
+   double shape = pr.s2_a + 0.5 * d.p * d.q;
+   double rate = pr.s2_b + 0.5 * arma::accu((s.b * s.Uinv) % s.b);
+   s.s2 = 1.0 / R::rgamma(shape, 1.0 / rate);
++  s.rs2.fill(s.s2);
+ }
+ 
+ // Section 4.5b: (s2, b_inactive) as one block. The inactive cells of b do not
+@@ -695,21 +841,21 @@ void update_s2(const Data& d, State& s, const Priors& pr) {
+ // for the active set M of each row (U = Sigma for the paper's slab):
+ //   s2 | b_active ~ IG(a + |active|/2, b + 0.5 sum_j b_jM' U_MM^{-1} b_jM).
+ // The inactive cells are then redrawn from their prior given the active ones,
+-//   b_jI | b_jM ~ N(-Uinv_II^{-1} Uinv_IM b_jM, s2 Uinv_II^{-1}).
++//   b_jI | b_jM ~ N(-Uinv_II^{-1} Uinv_IM b_jM, s2 Uinv_II^{-1}),
++// each row with its own scale s2_j (= s2 without a scale grid).
+ void redraw_inactive_b(const Data& d, State& s, const arma::mat& Z) {
+-  const arma::mat Uprior = arma::chol(s.Uinv / s.s2);
+   for (int j = 0; j < d.p; ++j) {
+     arma::uvec M = arma::find(Z.row(j) != 0.0);
+     arma::uvec I = arma::find(Z.row(j) == 0.0);
+     if (I.n_elem == 0) continue;
+     if (M.n_elem == 0) {
+-      s.b.row(j) = prior_row(Uprior).t();
++      s.b.row(j) = prior_row(arma::chol(s.Uinv / s.rs2[j])).t();
+       continue;
+     }
+     arma::vec bj = s.b.row(j).t();
+     arma::mat OII = s.Uinv.submat(I, I);
+     arma::vec mean = -arma::solve(OII, arma::mat(s.Uinv.submat(I, M)) * bj.elem(M));
+-    arma::mat U = arma::chol(arma::mat(OII / s.s2));
++    arma::mat U = arma::chol(arma::mat(OII / s.rs2[j]));
+     arma::vec bI = mean + arma::solve(arma::trimatu(U), rnorm_vec(I.n_elem));
+     bj.elem(I) = bI;
+     s.b.row(j) = bj.t();
+@@ -730,9 +876,39 @@ void update_s2_collapsed(const Data& d, State& s, const Priors& pr) {
+     quad += arma::dot(y, y);
+   }
+   s.s2 = 1.0 / R::rgamma(pr.s2_a + 0.5 * nact, 1.0 / (pr.s2_b + 0.5 * quad));
++  s.rs2.fill(s.s2);
+   redraw_inactive_b(d, s, Z);
+ }
+ 
++// Section 4.5d: scale weights (scale grid), with the labels and effect rows of
++// the predictors that have no active cell integrated out. Only rows with an
++// active cell carry information on phi:
++//   phi | zeta_active ~ Dirichlet(c + n_1, ..., c + n_K),
++// n_k = active rows with zeta_j = k. The other rows then get zeta_j ~ phi and
++// b_j ~ N(0, g_{zeta_j} U), an exact draw of what was integrated out.
++void update_scale_weights(const Data& d, State& s, const Priors& pr) {
++  const arma::mat Z = active_z(d, s);
++  const arma::uword K = pr.sgrid.n_elem;
++  arma::vec cnt(K, arma::fill::zeros);
++  std::vector<bool> act(d.p);
++  for (int j = 0; j < d.p; ++j) {
++    act[j] = arma::any(Z.row(j) != 0.0);
++    if (act[j]) cnt[static_cast<arma::uword>(s.zeta[j])] += 1.0;
++  }
++  s.phi.set_size(K);
++  for (arma::uword k = 0; k < K; ++k) s.phi[k] = R::rgamma(pr.sconc + cnt[k], 1.0);
++  s.phi /= arma::accu(s.phi);
++  const arma::mat cholUinv = arma::chol(s.Uinv);
++  for (int j = 0; j < d.p; ++j) {
++    if (act[j]) continue;
++    const int k = draw_scale_prior(s.phi);
++    s.zeta[j] = k;
++    s.rs2[j] = pr.sgrid[k];
++    s.b.row(j) = prior_row_j(cholUinv, s.rs2[j]).t();
++  }
++  s.s2 = arma::dot(s.phi, pr.sgrid);
++}
++
+ // Section 4.5c: lambda (slab = 2) on its grid, uniform prior. With `collapse`
+ // only the active cells enter (b_jM ~ N(0, s2 U_MM(lambda))) and the inactive
+ // cells are redrawn afterwards, as for s2; otherwise all rows of b enter.
+@@ -741,13 +917,13 @@ void update_lambda(const Data& d, State& s, const Priors& pr, bool collapse) {
+   const arma::uword G = pr.lambda_grid.n_elem;
+   arma::vec lp(G, arma::fill::zeros);
+   for (arma::uword g = 0; g < G; ++g) {
+-    const arma::mat Ug = s.s2 * slab_U(pr, pr.lambda_grid[g]);
++    const arma::mat U0 = slab_U(pr, pr.lambda_grid[g]);
+     for (int j = 0; j < d.p; ++j) {
+       arma::uvec M = collapse ? arma::find(Z.row(j) != 0.0) : arma::regspace<arma::uvec>(0, d.q - 1);
+       if (M.n_elem == 0) continue;
+       arma::vec bM = s.b.row(j).t();
+       bM = bM.elem(M);
+-      arma::mat L = arma::chol(arma::mat(Ug.submat(M, M)), "lower");
++      arma::mat L = arma::chol(arma::mat(s.rs2[j] * U0.submat(M, M)), "lower");
+       arma::vec y = arma::solve(arma::trimatl(L), bM);
+       lp[g] += -0.5 * arma::dot(y, y) - arma::accu(arma::log(L.diag()));
+     }
+@@ -775,7 +951,13 @@ void update_Sigma(const Data& d, State& s, const Priors& pr) {
+   // With slab = 0 the prior of b involves Sigma (section 4.6); otherwise the
+   // update uses the likelihood only (section 4.6b).
+   arma::mat S = pr.Psi + resid_crossprod(d, s);
+-  if (pr.slab == 0) S += (s.b.t() * s.b) / s.s2;
++  if (pr.slab == 0 && pr.grid()) {
++    arma::mat bs = s.b;
++    bs.each_col() /= s.rs2;
++    S += s.b.t() * bs;
++  } else if (pr.slab == 0) {
++    S += (s.b.t() * s.b) / s.s2;
++  }
+   S = 0.5 * (S + S.t());
+   const double df = pr.nu0 + d.n + (pr.slab == 0 ? d.p : 0);
+   arma::mat L = arma::chol(arma::inv_sympd(S), "lower");
+@@ -1007,6 +1189,15 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
+   State s = read_state(state);
+   set_slab(pr, s);
+   if (pr.pattern > 0 && sampler != 0) Rcpp::stop("Pattern priors need the collapsed sampler.");
++  if (pr.grid()) {
++    if (pr.pattern == 0) Rcpp::stop("A scale grid needs a pattern prior.");
++    const arma::uword K = pr.sgrid.n_elem;
++    if (s.phi.n_elem != K) s.phi = arma::vec(K, arma::fill::value(1.0 / K));
++    if (s.zeta.n_elem != static_cast<arma::uword>(d.p) || s.zeta.max() > K - 1 || s.zeta.min() < 0) {
++      Rcpp::stop("The scale labels in `state$zeta` do not match the scale grid.");
++    }
++  }
++  set_rs2(pr, s);
+   // pattern_update: 0 = joint 2^q draw (section 4.2b), 1 = one trait at a
+   // time (section 4.2c; no pattern cache, no Rao-Blackwellised sums).
+   const bool single = pattern_update == 1;
+@@ -1027,18 +1218,21 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
+   arma::mat size_out(n_keep, d.q);
+   arma::mat pt_out(pr.pattern == 3 ? n_keep : 0, d.q);
+   arma::vec lambda_out(n_keep);
++  arma::mat phi_out(pr.grid() ? n_keep : 0, pr.sgrid.n_elem);
+   int kept = 0;
+   for (int it = 1; it <= n_iter; ++it) {
+     const bool accumulate = pr.pattern > 0 && !single && it > burnin;
+     if (pr.pattern > 0 && !single) {
+-      pattern_slab(s, pc);
++      pattern_slab(s, pc, pr.grid());
+       pattern_logprior(s, pr, pc);
+     }
+     if (sampler == 0) collapsed_block(d, s, pr, max_block, pc, accumulate, single);
+     else conditional_block(d, s, pr);
+     if (accumulate) s.rb_n += 1.0;
+-    if (collapse & 1) update_s2_collapsed(d, s, pr); else update_s2(d, s, pr);
+-    if (pr.slab == 2) update_lambda(d, s, pr, (collapse & 1) != 0);
++    if (pr.grid()) update_scale_weights(d, s, pr);
++    else if (collapse & 1) update_s2_collapsed(d, s, pr);
++    else update_s2(d, s, pr);
++    if (pr.slab == 2) update_lambda(d, s, pr, (collapse & 1) != 0 || pr.grid());
+     update_Sigma(d, s, pr);
+     update_pi_alpha(d, s, pr);
+     if (pr.pattern > 0) {
+@@ -1064,6 +1258,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
+       size_out.row(kept) = size_prob(s, pr, d.q);
+       if (pr.pattern == 3) pt_out.row(kept) = s.pt.t();
+       lambda_out[kept] = s.lambda;
++      if (pr.grid()) phi_out.row(kept) = s.phi.t();
+       ll_out[kept] = loglik(d, s);
+       ++kept;
+     }
+@@ -1082,6 +1277,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
+     Rcpp::Named("loglik") = ll_out);
+   if (store_b) draws["b"] = b_out;
+   if (pr.pattern == 3) draws["pi_trait"] = pt_out;
++  if (pr.grid()) draws["scale_w"] = phi_out;
+   return Rcpp::List::create(Rcpp::Named("draws") = draws,
+                             Rcpp::Named("state") = write_state(s));
+ }
+diff --git a/tests/testthat/test-geweke.R b/tests/testthat/test-geweke.R
+index 78595ed..b18c1b7 100644
+--- a/tests/testthat/test-geweke.R
++++ b/tests/testthat/test-geweke.R
+@@ -143,8 +143,13 @@ test_that("conditional and collapsed samplers agree on a fixed data set", {
+ # pattern model: gamma_j ~ Ber(pi_gamma_j), and an included predictor draws its
+ # pattern from p(M | z != 0).
+ geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "sigma",
+-                           sampler = "collapsed", pattern_update = "joint") {
++                           sampler = "collapsed", pattern_update = "joint", grid = NULL) {
+   g <- geweke_setup(seed)
++  # Scale grid (section 2d): phi ~ Dirichlet(1.5), zeta_j ~ phi, b_j ~ N(0, g_zeta U).
++  if (!is.null(grid)) {
++    g$pr$scale_grid <- grid
++    g$pr$scale_conc <- 1.5
++  }
+   g$pr$pattern <- match(pattern, c("paper", "independent", "size", "trait")) - 1L
+   g$pr$size_conc <- 1.5
+   # Slab (section 2c) with a fixed S_Y, as the sampler treats it.
+@@ -184,10 +189,21 @@ geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "s
+       for (j in which(gamma == 1)) omega[j, ] <- pat()
+     }
+     U <- if (slab == "sigma") Sigma else slab_U(lambda)
+-    b <- matrix(rnorm(p * q), p, q) %*% chol(s2 * U)
++    zeta <- rep(0, p)
++    phi <- 1
++    if (is.null(grid)) {
++      b <- matrix(rnorm(p * q), p, q) %*% chol(s2 * U)
++    } else {
++      phi <- rgamma(length(grid), pr$scale_conc)
++      phi <- phi / sum(phi)
++      zeta <- sample.int(length(grid), p, replace = TRUE, prob = phi) - 1
++      b <- (matrix(rnorm(p * q), p, q) %*% chol(U)) * sqrt(grid[zeta + 1])
++      s2 <- sum(phi * grid)
++    }
+     list(b = b, B = omega * (alpha[g1] * gamma) * b, Sigma = Sigma, Omega = solve(Sigma),
+          omega = omega, alpha = alpha, gamma = gamma, d = d, chi = rep(0, p), pi_gamma = pg,
+-         s2 = s2, pi_alpha = pa, pi_omega = po, lambda = lambda, w = w, pi_trait = pt)
++         s2 = s2, pi_alpha = pa, pi_omega = po, lambda = lambda, w = w, pi_trait = pt,
++         zeta = zeta, phi = phi)
+   }
+   tf <- function(st) c(s2 = st$s2, pa = st$pi_alpha, po = st$pi_omega, w1 = st$w[1],
+                        pt1 = st$pi_trait[1], pt2 = st$pi_trait[2],
+@@ -197,7 +213,9 @@ geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "s
+                        z = mean(st$B != 0), al = sum(st$alpha), ga = sum(st$gamma),
+                        full = sum(rowSums(st$omega) == q), B11 = st$B[1, 1],
+                        B11sq = st$B[1, 1]^2, bxx = sum(st$b[, 1] * st$b[, 2]),
+-                       sumB2 = sum(st$B^2))
++                       sumB2 = sum(st$B^2), phi1 = st$phi[1], zeta = mean(st$zeta),
++                       zact = sum(st$zeta * (rowSums(st$B != 0) > 0)),
++                       zB2 = sum(st$zeta * rowSums(st$B^2)))
+   mc <- t(replicate(M, tf(prior_draw())))
+   st <- prior_draw()
+   out <- matrix(NA, M, ncol(mc))
+@@ -280,3 +298,30 @@ test_that("Geweke test passes for the trait-rate prior, single updates, large-gr
+   z <- geweke_pattern("trait", 52, pattern_update = "single", max_block = 2L)
+   expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+ })
++
++# Scale grid (section 2d): per-predictor scales with Dirichlet weights. The
++# grid spans the s2 prior of geweke_setup(); one value is a fixed s2.
++test_that("Geweke test passes for the scale grid (size prior, joint updates)", {
++  skip_on_cran()
++  z <- geweke_pattern("size", 61, grid = c(0.1, 0.4, 1.5))
++  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
++})
++
++test_that("Geweke test passes for the scale grid, single updates, mix slab, fallback", {
++  skip_on_cran()
++  z <- geweke_pattern("independent", 62, max_block = 2L, slab = "mix",
++                      pattern_update = "single", grid = c(0.1, 0.4, 1.5))
++  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
++})
++
++test_that("Geweke test passes for the scale grid with the trait prior and the large-group fallback", {
++  skip_on_cran()
++  z <- geweke_pattern("trait", 63, max_block = 2L, grid = c(0.1, 0.4, 1.5))
++  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
++})
++
++test_that("Geweke test passes for a fixed s2 (one-point grid)", {
++  skip_on_cran()
++  z <- geweke_pattern("size", 64, grid = 0.4)
++  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
++})
+diff --git a/tests/testthat/test-scale-grid.R b/tests/testthat/test-scale-grid.R
+new file mode 100644
+index 0000000..bfb1753
+--- /dev/null
++++ b/tests/testthat/test-scale-grid.R
+@@ -0,0 +1,126 @@
++# Scale grid (docs/derivations.md, sections 2d, 4.2d, 4.5d): per-predictor
++# slab scales on a fixed grid with Dirichlet weights; one value is a fixed s2.
++# The C++ evaluates each pattern at every scale with one eigendecomposition
++# (section 4.2d); the reference uses the full q x q system at each scale.
++
++grid_problem <- function(pattern, slab = "sigma", grid = c(0.05, 0.3, 1, 4)) {
++  sp <- small_problem()
++  pri <- mvbash_priors(pattern = pattern, slab = slab, size_conc = 1.5, s2_grid = grid,
++                       scale_conc = 1.3)
++  sp$pr <- mvbash:::slab_setup(mvbash:::resolve_priors(pri, 3, 2), sp$dat)
++  sp
++}
++
++grid_state <- function(dat, pr) {
++  st <- mixed_state(dat, pr)
++  K <- length(pr$scale_grid)
++  st$zeta <- (seq_len(dat$p) %% K)
++  st$phi <- if (K == 1) 1 else rev(seq_len(K)) / sum(seq_len(K))
++  st$w <- c(0.5, 0.3, 0.2)
++  st$pi_trait <- c(0.6, 0.15, 0.4)
++  st$lambda <- 0.35
++  st
++}
++
++for (pat in c("size", "trait", "independent")) for (pu in c("joint", "single")) {
++  for (sl in c("sigma", "mix")) for (mb in c(400L, 4L)) {
++    test_that(sprintf("C++ sweep equals R reference (scale grid, %s, %s, slab = %s, max_block = %d)",
++                      pat, pu, sl, mb), {
++      sp <- grid_problem(pat, sl)
++      dat <- sp$dat
++      pr <- sp$pr
++      st <- grid_state(dat, pr)
++      if (pu == "single") st$omega[st$gamma == 0, ] <- 0
++      for (rep in 1:6) {
++        set.seed(700 + rep)
++        oc <- cpp_sweeps(dat, st, pr, "collapsed", max_block = mb, collapse = 3L,
++                         pattern_update = pu)$state
++        set.seed(700 + rep)
++        orf <- mvbash:::ref_sweep(dat$X, dat$Y, dat$AMAT, dat$group0, st, pr, "collapsed", mb,
++                                  collapse = 3L, pattern_update = pu)
++        for (nm in names(orf)) {
++          expect_equal(as.numeric(oc[[nm]]), as.numeric(orf[[nm]]), tolerance = 1e-8,
++                       label = paste("grid", pat, pu, sl, nm, "sweep", rep))
++        }
++        st <- oc
++      }
++      expect_true(all(st$zeta %in% 0:3))
++      expect_equal(sum(st$phi), 1)
++      expect_equal(st$s2, sum(st$phi * pr$scale_grid))
++      z <- st$omega * (st$alpha[dat$group0 + 1] * st$gamma)
++      expect_equal(st$B, z * st$b)
++      expect_equal(unname(st$W), unname(dat$XtY - dat$XtX %*% st$B), tolerance = 1e-8)
++    })
++  }
++}
++
++test_that("C++ sweep equals R reference with a fixed s2 (one-point grid)", {
++  sp <- grid_problem("size", grid = 0.4)
++  st <- grid_state(sp$dat, sp$pr)
++  for (rep in 1:6) {
++    set.seed(800 + rep)
++    oc <- cpp_sweeps(sp$dat, st, sp$pr, "collapsed", collapse = 3L)$state
++    set.seed(800 + rep)
++    orf <- mvbash:::ref_sweep(sp$dat$X, sp$dat$Y, sp$dat$AMAT, sp$dat$group0, st, sp$pr,
++                              "collapsed", collapse = 3L)
++    for (nm in names(orf)) {
++      expect_equal(as.numeric(oc[[nm]]), as.numeric(orf[[nm]]), tolerance = 1e-8,
++                   label = paste("fixed", nm, "sweep", rep))
++    }
++    st <- oc
++  }
++  expect_equal(st$s2, 0.4)
++})
++
++test_that("a one-point grid gives the same posterior as an s2 prior concentrated there", {
++  skip_on_cran()
++  sp <- small_problem()
++  dat <- sp$dat
++  run <- function(pri, seed) {
++    pr <- mvbash:::slab_setup(mvbash:::resolve_priors(pri, 3, 2), dat)
++    st <- mvbash:::init_state(dat, pr, "full")
++    set.seed(seed)
++    out <- mvbash:::mvbash_run_cpp(mvbash:::cpp_data(dat), st, pr, 40000L, 2000L, 1L, 0L,
++                                   400L, 100L, FALSE, FALSE, 3L)
++    apply(out$draws$B != 0, 1:2, mean)
++  }
++  a <- run(mvbash_priors(s2_grid = 0.4), 1)
++  b <- run(mvbash_priors(s2 = c(1e6, 1e6 * 0.4)), 2)
++  expect_lt(max(abs(a - b)), 0.03)
++})
++
++test_that("s2_grid is validated and resolved", {
++  expect_error(mvbash_priors(s2_grid = -1), "positive")
++  expect_error(mvbash_priors(s2_grid = "x"), "positive")
++  expect_error(mvbash_priors(s2_grid = 0.1, pattern = "paper"), "pattern prior")
++  expect_error(mvbash_priors(s2_grid_min = 0), "positive")
++  expect_equal(mvbash_priors(s2_grid = c(1, 0.1, 1))$s2_grid, c(0.1, 1))
++  sp <- small_problem()
++  pr <- mvbash:::slab_setup(mvbash:::resolve_priors(mvbash_priors(s2_grid = "auto"), 3, 2), sp$dat)
++  g <- pr$scale_grid * mean(diag(sp$dat$XtX))
++  expect_equal(g[1], 1)
++  expect_equal(g[-1] / g[-length(g)], rep(2, length(g) - 1))
++  z2 <- sp$dat$XtY^2 / outer(diag(sp$dat$XtX), diag(sp$dat$YtY) / (sp$dat$n - 1))
++  expect_gte(max(g), 4 * max(z2))
++  expect_output(print(mvbash_priors(s2_grid = "auto")), "scale mixture")
++  expect_output(print(mvbash_priors(s2_grid = 0.2)), "fixed at 0.2")
++})
++
++test_that("fits with a scale grid keep the weights, continue with update() and refuse a new grid", {
++  set.seed(3)
++  sim <- simulate_mvbash(n = 150, group_sizes = c(5, 5, 5), q = 2, n_causal = 2, s2 = 0.2)
++  fit <- mvbash(sim$Y, sim$X, sim$group, n_iter = 300, burnin = 100,
++                priors = mvbash_priors(s2_grid = "auto"), seed = 1)
++  K <- length(fit$settings$scale_grid)
++  expect_equal(dim(fit$draws$scale_w), c(200, K))
++  expect_equal(rowSums(fit$draws$scale_w), rep(1, 200), tolerance = 1e-12)
++  expect_equal(fit$draws$s2, as.numeric(fit$draws$scale_w %*% fit$settings$scale_grid))
++  fit2 <- update(fit, n_iter = 50)
++  expect_equal(nrow(fit2$draws$scale_w), 250)
++  expect_error(update(fit, n_iter = 10, priors = mvbash_priors(s2_grid = 0.3)), "scale grid")
++  fx <- mvbash(sim$Y, sim$X, sim$group, n_iter = 200, burnin = 100,
++               priors = mvbash_priors(s2_grid = 0.3), seed = 1)
++  expect_true(all(fx$draws$s2 == 0.3))
++  expect_error(mvbash(sim$Y, sim$X, sim$group, n_iter = 50, burnin = 10, sampler = "conditional",
++                      priors = mvbash_priors(s2_grid = 0.3, pattern = "size")), "collapsed")
++})
