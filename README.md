@@ -64,7 +64,9 @@ relative to the published supplement.
   * s², π(ω) and the probit coefficients no longer condition on draws from
     their own prior. They mix 3–90× faster, and repeated runs agree on the
     best subset 96% of the time instead of 87%.
-  * Each SNP's trait pattern is drawn from all 2^q patterns at once.
+  * For q ≤ 4, each SNP's trait pattern is drawn from all 2^q patterns at
+    once. For larger q it is updated one trait at a time, which keeps the
+    run time within about 1.5× of version 2.0's sampler.
 
 ## What changed in version 2.0
 

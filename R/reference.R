@@ -34,6 +34,29 @@ ref_pattern_logprior <- function(pattern, pi_omega, w, q) {
   }
 }
 
+# P(|z| = k | z != 0), k = 1..q.
+ref_size_prob <- function(pattern, pi_omega, w, q) {
+  if (pattern == 2) return(w)
+  k <- seq_len(q)
+  exp(lchoose(q, k) + k * log(pi_omega) + (q - k) * log1p(-pi_omega) - log(1 - (1 - pi_omega)^q))
+}
+
+# A pattern from p(M | z != 0) without enumeration (section 4.2c): the size,
+# then a uniformly random subset, in the uniform order of the C++.
+ref_prior_pattern_direct <- function(pattern, pi_omega, w, q) {
+  u <- stats::runif(1)
+  k <- which(u < cumsum(ref_size_prob(pattern, pi_omega, w, q)))[1]
+  if (is.na(k)) k <- q
+  pool <- seq_len(q)
+  z <- rep(0, q)
+  for (i in seq_len(k) - 1) {
+    r <- min(floor(stats::runif(1) * (q - i)), q - i - 1)
+    z[pool[r + 1]] <- 1
+    pool <- pool[-(r + 1)]
+  }
+  z
+}
+
 # Inverse-CDF categorical draw with one uniform; returns the 0-based index.
 ref_categorical <- function(prob) {
   u <- stats::runif(1)
@@ -71,7 +94,9 @@ ref_group_system <- function(X, Y, B, S, ZS, Omega, s2, Uinv = Omega) {
 # variables that do not enter the likelihood integrated out).
 ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "conditional"),
                       max_block = 400L, variant = c("exact", "supp_b", "folded_chi"),
-                      collapse = 0L) {
+                      collapse = 0L, pattern_update = c("joint", "single")) {
+  pattern_update <- match.arg(pattern_update)
+  one_trait <- pattern_update == "single"
   sampler <- match.arg(sampler)
   variant <- match.arg(variant)
   Sig <- st$Sigma
@@ -146,7 +171,29 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
       cj <- sum(X[, j]^2)
       sys <- function(z) ref_gauss(cj * Om * outer(z, z) + Uinv / s2, z * as.numeric(Om %*% r))
       om <- omega[j, ]
-      if (pattern > 0) {
+      if (pattern > 0 && one_trait) {
+        # Section 4.2c: one trait at a time; the empty pattern is "excluded".
+        if (aj == 0) {
+          gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
+          om <- rep(0, q)
+          if (gamma[j] == 1) om <- ref_prior_pattern_direct(pattern, st$pi_omega, w, q)
+        } else {
+          pg <- st$pi_gamma[j]
+          lpr <- function(z) {
+            k <- sum(z)
+            if (k == 0) log1p(-pg) else log(pg) + lprior[sum(z * 2^(seq_len(q) - 1))]
+          }
+          lml <- function(z) if (sum(z) == 0) 0 else ref_lml(sys(z)) - lml0
+          zc <- gamma[j] * om
+          for (k in seq_len(q)) {
+            z1 <- zc; z1[k] <- 1
+            z0 <- zc; z0[k] <- 0
+            zc[k] <- ref_bern(lpr(z1) + lml(z1) - lpr(z0) - lml(z0))
+          }
+          gamma[j] <- as.numeric(sum(zc) > 0)
+          om <- zc
+        }
+      } else if (pattern > 0) {
         # Section 4.2b, through the full q x q system as a check on the C++.
         if (aj == 0) {
           gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
@@ -355,7 +402,10 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
       chi[j] <- eta[j] + stats::rnorm(1)
       gamma[j] <- as.numeric(chi[j] > 0)
       omega[j, ] <- 0
-      if (gamma[j] == 1) omega[j, ] <- ref_bits(ref_categorical(c(0, exp(lprior))), q)
+      if (gamma[j] == 1) {
+        omega[j, ] <- if (one_trait) ref_prior_pattern_direct(pattern, pi_omega, w, q) else
+          ref_bits(ref_categorical(c(0, exp(lprior))), q)
+      }
     }
   } else if (cl2) {
     rows <- alpha[group0 + 1L] * gamma != 0

@@ -383,11 +383,47 @@ inline int draw_prior_pattern(const PatternCache& pc) {
   return pc.K - 1;
 }
 
+// P(|z_j| = k | z_j != 0), k = 1..q (defined with the hyperparameter updates).
+arma::rowvec size_prob(const State& s, const Priors& pr, int q);
+
+// log p(M | z != 0) for any pattern of size k (cache-free, section 4.2c).
+inline double pattern_logprior_k(const State& s, const Priors& pr, int q, int k) {
+  if (pr.pattern == 1) {
+    return k * std::log(s.pi_omega) + (q - k) * std::log1p(-s.pi_omega) -
+           log_nonempty(s.pi_omega, q);
+  }
+  return std::log(s.w[k - 1]) - R::lchoose(q, k);
+}
+
+// A pattern from p(M | z != 0) without enumerating patterns (section 4.2c):
+// the size from P(|z| = k) with one uniform, then a uniformly random subset of
+// that size, one uniform per trait drawn.
+arma::vec draw_prior_pattern_direct(const State& s, const Priors& pr, int q) {
+  const arma::rowvec sp = size_prob(s, pr, q);
+  const double u = R::unif_rand();
+  int k = q;
+  double cum = 0.0;
+  for (int kk = 1; kk <= q; ++kk) {
+    cum += sp[kk - 1];
+    if (u < cum) { k = kk; break; }
+  }
+  std::vector<int> pool(q);
+  for (int i = 0; i < q; ++i) pool[i] = i;
+  arma::vec z(q, arma::fill::zeros);
+  for (int i = 0; i < k; ++i) {
+    int r = static_cast<int>(std::floor(R::unif_rand() * (q - i)));
+    if (r > q - i - 1) r = q - i - 1;
+    z[pool[r]] = 1.0;
+    pool.erase(pool.begin() + r);
+  }
+  return z;
+}
+
 // ---------------------------------------------------------------------------
 // Selection block, partially collapsed sampler (sampler = "collapsed")
 // ---------------------------------------------------------------------------
 void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block,
-                     const PatternCache& pc, bool accumulate) {
+                     const PatternCache& pc, bool accumulate, bool single) {
   const int q = d.q;
   const double logdetUinv = arma::log_det_sympd(s.Uinv);
   const double lml_zero_row = -0.5 * (logdetUinv - q * std::log(s.s2));
@@ -434,7 +470,43 @@ void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block,
     arma::vec Omr = s.Omega * r;
     const double lo_pg = logit(s.pi_gamma[j]);
     arma::vec om = s.omega.row(j).t();
-    if (pr.pattern > 0) {
+    if (pr.pattern > 0 && single) {
+      // Section 4.2c: z_j one trait at a time. The empty pattern is
+      // "excluded", with prior 1 - pi_gamma_j.
+      if (aj == 0) {
+        s.gamma[j] = rbern_lo(lo_pg);
+        om.zeros();
+        if (s.gamma[j] == 1) om = draw_prior_pattern_direct(s, pr, q);
+      } else {
+        const double l_ex = std::log1p(-s.pi_gamma[j]), l_in = std::log(s.pi_gamma[j]);
+        auto lprior = [&](const arma::vec& z) {
+          const int k = static_cast<int>(arma::accu(z));
+          return k == 0 ? l_ex : l_in + pattern_logprior_k(s, pr, q, k);
+        };
+        auto lml = [&](const arma::vec& z) {
+          if (arma::accu(z) == 0.0) return 0.0;
+          row_system(d, s, j, z, Omr, g);
+          return gauss_lml(g) - lml_zero_row;
+        };
+        arma::vec zc = s.gamma[j] * om;
+        double l_cur = lml(zc);
+        for (int k = 0; k < q; ++k) {
+          arma::vec alt = zc;
+          alt[k] = 1.0 - zc[k];
+          const double l_alt = lml(alt);
+          const bool on = zc[k] == 1.0;
+          const double lo = on ? lprior(zc) + l_cur - lprior(alt) - l_alt
+                               : lprior(alt) + l_alt - lprior(zc) - l_cur;
+          const int newk = rbern_lo(lo);
+          if (newk != static_cast<int>(zc[k])) {
+            zc = alt;
+            l_cur = l_alt;
+          }
+        }
+        s.gamma[j] = arma::accu(zc) > 0.0 ? 1.0 : 0.0;
+        om = zc;
+      }
+    } else if (pr.pattern > 0) {
       // Section 4.2b: z_j from all 2^q patterns at once.
       if (aj == 0) {
         s.gamma[j] = rbern_lo(lo_pg);
@@ -768,14 +840,18 @@ void update_pattern_hyper(const Data& d, State& s, const Priors& pr) {
 // Section 4.9c: (gamma_j, omega_j) of predictors in excluded groups do not
 // enter the likelihood; redraw them (with chi_j) from the prior given the new
 // d and pattern hyperparameters.
-void redraw_excluded(const Data& d, State& s, const PatternCache& pc) {
+void redraw_excluded(const Data& d, State& s, const Priors& pr, const PatternCache& pc,
+                     bool single) {
   arma::vec eta = d.AMAT * s.d;
   for (int j = 0; j < d.p; ++j) {
     if (s.alpha[d.group[j]] != 0.0) continue;
     s.chi[j] = eta[j] + R::norm_rand();
     s.gamma[j] = s.chi[j] > 0.0 ? 1.0 : 0.0;
     arma::rowvec om(d.q, arma::fill::zeros);
-    if (s.gamma[j] == 1) om = pattern_bits(draw_prior_pattern(pc), d.q).t();
+    if (s.gamma[j] == 1) {
+      om = single ? draw_prior_pattern_direct(s, pr, d.q).t()
+                  : pattern_bits(draw_prior_pattern(pc), d.q).t();
+    }
     s.omega.row(j) = om;
   }
 }
@@ -835,14 +911,17 @@ inline double loglik(const Data& d, const State& s) {
 Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
                           const Rcpp::List& priors, int n_iter, int burnin, int thin,
                           int sampler, int max_block, int refresh, bool store_b,
-                          bool verbose, int collapse = 0) {
+                          bool verbose, int collapse = 0, int pattern_update = 0) {
   Data d = read_data(data);
   Priors pr = read_priors(priors);
   State s = read_state(state);
   set_slab(pr, s);
   if (pr.pattern > 0 && sampler != 0) Rcpp::stop("Pattern priors need the collapsed sampler.");
+  // pattern_update: 0 = joint 2^q draw (section 4.2b), 1 = one trait at a
+  // time (section 4.2c; no pattern cache, no Rao-Blackwellised sums).
+  const bool single = pattern_update == 1;
   PatternCache pc;
-  if (pr.pattern > 0) {
+  if (pr.pattern > 0 && !single) {
     init_pattern_cache(d.q, pc);
     if (s.rb_sum.n_rows != static_cast<arma::uword>(d.p) ||
         s.rb_sum.n_cols != static_cast<arma::uword>(pc.K)) {
@@ -859,12 +938,12 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
   arma::vec lambda_out(n_keep);
   int kept = 0;
   for (int it = 1; it <= n_iter; ++it) {
-    const bool accumulate = pr.pattern > 0 && it > burnin;
-    if (pr.pattern > 0) {
+    const bool accumulate = pr.pattern > 0 && !single && it > burnin;
+    if (pr.pattern > 0 && !single) {
       pattern_slab(s, pc);
       pattern_logprior(s, pr, pc);
     }
-    if (sampler == 0) collapsed_block(d, s, pr, max_block, pc, accumulate);
+    if (sampler == 0) collapsed_block(d, s, pr, max_block, pc, accumulate, single);
     else conditional_block(d, s, pr);
     if (accumulate) s.rb_n += 1.0;
     if (collapse & 1) update_s2_collapsed(d, s, pr); else update_s2(d, s, pr);
@@ -874,8 +953,8 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
     if (pr.pattern > 0) {
       update_probit(d, s, pr, 2);
       update_pattern_hyper(d, s, pr);
-      pattern_logprior(s, pr, pc);
-      redraw_excluded(d, s, pc);
+      if (!single) pattern_logprior(s, pr, pc);
+      redraw_excluded(d, s, pr, pc, single);
     } else {
       update_probit(d, s, pr, (collapse & 2) != 0 ? 1 : 0);
       update_pi_omega(d, s, pr, (collapse & 2) != 0);

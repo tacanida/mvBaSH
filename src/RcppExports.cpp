@@ -12,8 +12,8 @@ Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
 // mvbash_run_cpp
-Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state, const Rcpp::List& priors, int n_iter, int burnin, int thin, int sampler, int max_block, int refresh, bool store_b, bool verbose, int collapse);
-RcppExport SEXP _mvbash_mvbash_run_cpp(SEXP dataSEXP, SEXP stateSEXP, SEXP priorsSEXP, SEXP n_iterSEXP, SEXP burninSEXP, SEXP thinSEXP, SEXP samplerSEXP, SEXP max_blockSEXP, SEXP refreshSEXP, SEXP store_bSEXP, SEXP verboseSEXP, SEXP collapseSEXP) {
+Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state, const Rcpp::List& priors, int n_iter, int burnin, int thin, int sampler, int max_block, int refresh, bool store_b, bool verbose, int collapse, int pattern_update);
+RcppExport SEXP _mvbash_mvbash_run_cpp(SEXP dataSEXP, SEXP stateSEXP, SEXP priorsSEXP, SEXP n_iterSEXP, SEXP burninSEXP, SEXP thinSEXP, SEXP samplerSEXP, SEXP max_blockSEXP, SEXP refreshSEXP, SEXP store_bSEXP, SEXP verboseSEXP, SEXP collapseSEXP, SEXP pattern_updateSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -29,7 +29,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< bool >::type store_b(store_bSEXP);
     Rcpp::traits::input_parameter< bool >::type verbose(verboseSEXP);
     Rcpp::traits::input_parameter< int >::type collapse(collapseSEXP);
-    rcpp_result_gen = Rcpp::wrap(mvbash_run_cpp(data, state, priors, n_iter, burnin, thin, sampler, max_block, refresh, store_b, verbose, collapse));
+    Rcpp::traits::input_parameter< int >::type pattern_update(pattern_updateSEXP);
+    rcpp_result_gen = Rcpp::wrap(mvbash_run_cpp(data, state, priors, n_iter, burnin, thin, sampler, max_block, refresh, store_b, verbose, collapse, pattern_update));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -62,7 +63,7 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
-    {"_mvbash_mvbash_run_cpp", (DL_FUNC) &_mvbash_mvbash_run_cpp, 12},
+    {"_mvbash_mvbash_run_cpp", (DL_FUNC) &_mvbash_mvbash_run_cpp, 13},
     {"_mvbash_block_lml_cpp", (DL_FUNC) &_mvbash_block_lml_cpp, 4},
     {"_mvbash_pattern_lml_cpp", (DL_FUNC) &_mvbash_pattern_lml_cpp, 3},
     {NULL, NULL, 0}

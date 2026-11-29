@@ -165,3 +165,50 @@ test_that("C++ sweep equals R reference for the conditional sampler with slab = 
     st <- oc
   }
 })
+
+# Single-trait pattern updates (section 4.2c).
+for (pat in c("independent", "size")) for (sl in c("sigma", "mix")) for (cl in c(0L, 3L)) {
+  for (mb in c(400L, 4L)) {
+    test_that(sprintf("C++ sweep equals R reference (single updates, %s, slab = %s, collapse = %d, max_block = %d)",
+                      pat, sl, cl, mb), {
+      sp <- slab_problem(sl, pat)
+      dat <- sp$dat
+      pr <- sp$pr
+      pr$size_conc <- 1.5
+      st <- mixed_state(dat, pr)
+      st$omega[st$gamma == 0, ] <- 0
+      st$w <- c(0.5, 0.3, 0.2)
+      st$lambda <- 0.35
+      for (rep in 1:6) {
+        set.seed(500 + rep)
+        oc <- cpp_sweeps(dat, st, pr, "collapsed", max_block = mb, collapse = cl,
+                         pattern_update = "single")$state
+        set.seed(500 + rep)
+        orf <- mvbash:::ref_sweep(dat$X, dat$Y, dat$AMAT, dat$group0, st, pr, "collapsed", mb,
+                                  collapse = cl, pattern_update = "single")
+        for (nm in names(orf)) {
+          expect_equal(as.numeric(oc[[nm]]), as.numeric(orf[[nm]]), tolerance = 1e-8,
+                       label = paste("single", pat, sl, nm, "sweep", rep))
+        }
+        st <- oc
+      }
+      expect_true(all(st$omega[st$gamma == 0, ] == 0))
+      expect_equal(st$rb_n, 0)
+    })
+  }
+}
+
+test_that("single and joint pattern updates target the same pattern posterior", {
+  sp <- pattern_problem("size")
+  st <- mixed_state(sp$dat, sp$pr)
+  run <- function(pu, seed) {
+    set.seed(seed)
+    out <- mvbash:::mvbash_run_cpp(mvbash:::cpp_data(sp$dat), st, sp$pr, 21000L, 1000L, 1L, 0L,
+                                   400L, 100L, FALSE, FALSE, 3L, if (pu == "single") 1L else 0L)
+    N <- t(matrix(as.integer(out$draws$B != 0), 7 * 3))
+    mvbash:::pattern_freq(mvbash:::pattern_codes(N, 1:7, 7, 3), 3)
+  }
+  fs <- run("single", 6)
+  fj <- run("joint", 7)
+  expect_lt(max(0.5 * rowSums(abs(fs - fj))), 0.05)
+})

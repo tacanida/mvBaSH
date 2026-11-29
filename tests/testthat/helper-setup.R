@@ -27,10 +27,12 @@ mixed_state <- function(dat, pr) {
   st
 }
 
-cpp_sweeps <- function(dat, st, pr, sampler, n = 1L, max_block = 400L, collapse = 0L) {
+cpp_sweeps <- function(dat, st, pr, sampler, n = 1L, max_block = 400L, collapse = 0L,
+                       pattern_update = "joint") {
   mvbash:::mvbash_run_cpp(mvbash:::cpp_data(dat), st, pr, as.integer(n), 0L, 1L,
                           if (sampler == "collapsed") 0L else 1L, as.integer(max_block), 0L,
-                          FALSE, FALSE, as.integer(collapse))
+                          FALSE, FALSE, as.integer(collapse),
+                          if (pattern_update == "single") 1L else 0L)
 }
 
 log_dmvnorm <- function(x, S) {

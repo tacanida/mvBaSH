@@ -113,3 +113,72 @@ unchanged in every setting.
    jointly, should let it adapt to homogeneous loci. This is untested.
 4. **Cost:** run time per fit rises by about 35–40% (median 6.6 s → 9.1–9.2 s
    in this benchmark, q = 4 and 6 pooled).
+
+## Follow-up: the Dirichlet concentration `size_conc`
+
+Script: `benchmark_size_conc.R` (results in `benchmark_size_conc.rds`, tables
+in `benchmark_size_conc.md`). It reruns the size prior on the 480 datasets
+above, with the same fit seeds, for c = 0.1, 0.25, 0.5, 1 and 2. The c = 1
+rerun matches the stored fits for every SNP.
+
+Paired change in exact recovery from paper, on selected causal SNPs:
+
+| c | uniform sizes | skewed sizes | all | worst setting |
+|---|---|---|---|---|
+| 0.1 | −0.018 (0.014) | +0.001 (0.011) | −0.008 (0.009) | −0.062 (q4, indep) |
+| 0.25 | +0.019 (0.013) | +0.017 (0.012) | +0.018 (0.009) | −0.040 (q4, mostly-all) |
+| 0.5 | +0.031 (0.012) | +0.014 (0.012) | +0.023 (0.009) | −0.032 (q4, mostly-all) |
+| **1** (default) | **+0.047 (0.012)** | +0.016 (0.013) | **+0.032 (0.009)** | −0.043 (q6, homogeneous) |
+| 2 | +0.044 (0.013) | −0.001 (0.014) | +0.021 (0.010) | −0.093 (q6, homogeneous) |
+
+* **Smaller c lets the size weights move faster.**
+  * In q6 homogeneous, the weight on size 6 rises from 0.27 at c = 1 to
+    0.41 at c = 0.25 and 0.52 at c = 0.1.
+  * That removes the loss there: 0.88 at c ≤ 0.25, the same as paper.
+  * But small c makes w noisy at loci where sizes vary, and costs up to
+    5–7 points in the uniform designs.
+* **c = 1 is the best compromise.** It has the largest pooled gain and the
+  best calibration (reported 0.448 vs observed 0.431 on uniform sizes; all
+  values of c are underconfident on skewed sizes).
+* For loci where most causal SNPs are expected to hit every trait,
+  `size_conc = 0.25` or `pattern = "paper"` is preferable.
+* A hyperprior on c, or size weights shared across loci, would adapt
+  automatically. This is untested.
+
+## Follow-up: single-trait vs joint pattern updates
+
+Script: `benchmark_pattern_update.R` (results in
+`benchmark_pattern_update.rds`, tables in `benchmark_pattern_update.md`).
+The same 480 datasets were fitted with the size prior, two independent runs
+per update.
+
+| | joint (2^q patterns) | single (one trait at a time) |
+|---|---|---|
+| exact recovery, selected SNPs (paired single − joint) | | −0.003 (SE 0.004) |
+| calibration, reported / observed | 0.486 / 0.567 | 0.486 / 0.564 |
+| run-to-run TV of the pattern probabilities used | 0.014 (RB) | 0.045 (frequencies) |
+| run-to-run TV of pattern frequencies | 0.036 | 0.045 |
+| same MAP subset in both runs | 97.9% | 95.1% |
+| median ESS of s² / w₁ per 2000 draws | 1287 / 887 | 1072 / 809 |
+
+The percentages and TVs pool the 12 settings.
+
+Run time per fit (median of 4, run one at a time; n = 500, p = 100,
+3000 iterations):
+
+| q | paper | joint | single |
+|---|---|---|---|
+| 4 | 4.9 s | 6.6 s | 5.7 s |
+| 6 | 8.0 s | 21.4 s | 11.3 s |
+| 8 | 10.4 s | 75.8 s | 15.8 s |
+| 10 | 16.0 s | (not run) | 24.5 s |
+
+* **Accuracy is the same.** The size prior's gain does not depend on the
+  sampler.
+* **The joint update is more stable.** Most of that comes from Rao–
+  Blackwellising, though its draws also mix about 20% better.
+* **Its cost grows as 2^q.** At q = 6, two single-trait runs of the same
+  length cost about the same as one joint run.
+* **Decision:** `pattern_update = "auto"` (the default) uses the joint
+  update for q ≤ 4 and single updates above. The size prior then has no
+  limit on q, and costs 1.15–1.55 times the paper's sampler.

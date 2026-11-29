@@ -5,8 +5,8 @@
 * **New default model: the `"size"` pattern prior.** `mvbash_priors()` now
   defaults to `pattern = "size"`. Use `pattern = "paper"` for the paper's
   model, which fits from version 2.0 and their `update()` keep using.
-  `mvbash()` falls back to `"paper"` with a message when the default cannot
-  be used (`sampler = "conditional"` or q > 10). The deprecated `f()` wrapper
+  `mvbash()` falls back to `"paper"` with a message under
+  `sampler = "conditional"`, which the default cannot use. The deprecated `f()` wrapper
   always uses `"paper"`.
 * **Pattern priors (`mvbash_priors(pattern = )`).** Two new priors put the
   prior on each predictor's trait pattern directly: P(excluded) = 1 − π(γ)
@@ -17,13 +17,24 @@
     size weights w, so the model learns how many traits causal predictors
     act on.
   * `"paper"` is unchanged.
-  * Both new priors draw each pattern from all 2^q patterns in one step.
-    They keep Rao–Blackwellised pattern probabilities in `fit$pattern_rb`,
-    which `best_subset()` and `subset_pip()` use by default
-    (`estimator = "auto"`). `pip()`, `trait_pip()` and `group_pip()` still
-    count the stored draws.
-  * They need the collapsed sampler and q ≤ 10. See
-    `docs/derivations.md` §2b, §4.2b and §4.8c–4.9c.
+  * **Sampling (`mvbash(pattern_update = )`):**
+    * `"joint"` draws each pattern from all 2^q patterns in one step, and
+      keeps Rao–Blackwellised pattern probabilities in `fit$pattern_rb`.
+      `best_subset()` and `subset_pip()` use them by default
+      (`estimator = "auto"`). It needs q ≤ 10.
+    * `"single"` flips one trait at a time, with no limit on q.
+    * `"auto"` (default) uses `"joint"` for q ≤ 4 and `"single"` above.
+    * In simulations (`legacy/sim/benchmark_pattern_update.md`) the two
+      were equally accurate. `"joint"` was more stable from run to run (same
+      best subset in 98% vs 95% of SNPs), but cost 1.2, 1.9 and 4.8 times
+      `"single"`'s run time at q = 4, 6 and 8.
+    * Single updates cost 1.15–1.55 times the `"paper"` model's run time.
+  * `pip()`, `trait_pip()` and `group_pip()` still count the stored draws.
+  * Both priors need the collapsed sampler. See `docs/derivations.md` §2b,
+    §4.2b, §4.2c and §4.8c–4.9c.
+  * The Dirichlet concentration `size_conc` = 1 gave the largest gain.
+    Smaller values (0.25) remove the loss on all-traits loci but give up
+    about 3 points elsewhere (`legacy/sim/benchmark_patterns.md`).
   * In simulations (`legacy/sim/benchmark_patterns.md`), `"size"` raised
     exact best-subset recovery by 4.7 points (SE 1.2) when causal SNPs hit
     varied numbers of traits, and gave better-calibrated subset

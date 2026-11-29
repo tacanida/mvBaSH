@@ -143,7 +143,7 @@ test_that("conditional and collapsed samplers agree on a fixed data set", {
 # pattern model: gamma_j ~ Ber(pi_gamma_j), and an included predictor draws its
 # pattern from p(M | z != 0).
 geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "sigma",
-                           sampler = "collapsed") {
+                           sampler = "collapsed", pattern_update = "joint") {
   g <- geweke_setup(seed)
   g$pr$pattern <- match(pattern, c("paper", "independent", "size")) - 1L
   g$pr$size_conc <- 1.5
@@ -199,7 +199,8 @@ geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "s
     Y <- X %*% st$B + matrix(rnorm(n * q), n, q) %*% chol(st$Sigma)
     dat$Y <- Y; dat$XtY <- crossprod(X, Y); dat$YtY <- crossprod(Y)
     st$W <- dat$XtY - dat$XtX %*% st$B
-    st <- cpp_sweeps(dat, st, pr, sampler, max_block = max_block, collapse = 3L)$state
+    st <- cpp_sweeps(dat, st, pr, sampler, max_block = max_block, collapse = 3L,
+                     pattern_update = pattern_update)$state
     out[i, ] <- tf(st)
   }
   bm_se <- function(x, nb = 50) {
@@ -247,5 +248,17 @@ test_that("Geweke test passes for slab = mix (paper pattern)", {
 test_that("Geweke test passes for slab = mix with the size prior and the large-group fallback", {
   skip_on_cran()
   z <- geweke_pattern("size", 33, slab = "mix", max_block = 2L)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for single-trait updates under the size prior", {
+  skip_on_cran()
+  z <- geweke_pattern("size", 41, pattern_update = "single")
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for single-trait updates, independent prior, mix slab, fallback", {
+  skip_on_cran()
+  z <- geweke_pattern("independent", 42, max_block = 2L, slab = "mix", pattern_update = "single")
   expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
 })

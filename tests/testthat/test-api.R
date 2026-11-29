@@ -88,8 +88,13 @@ test_that("pattern priors fit, keep RB pattern probabilities and update them", {
   expect_null(fc$pattern_rb)
   expect_error(mvbash(Y, X, priors = pr, sampler = "conditional", n_iter = 20, burnin = 5),
                "collapsed")
-  expect_error(mvbash(matrix(rnorm(100 * 11), 100, 11), X, priors = pr, n_iter = 20, burnin = 5),
-               "q <= 10")
+  expect_error(mvbash(matrix(rnorm(100 * 11), 100, 11), X, priors = pr, n_iter = 20, burnin = 5,
+                      pattern_update = "joint"), "q <= 10")
+  # The default pattern_update is "joint" for q <= 4 and "single" above.
+  expect_equal(mvbash(Y, X, n_iter = 20, burnin = 5)$settings$pattern_update, "joint")
+  f11 <- mvbash(matrix(rnorm(100 * 11), 100, 11), X, n_iter = 20, burnin = 5)
+  expect_equal(f11$settings$pattern_update, "single")
+  expect_equal(f11$settings$priors$pattern, "size")
   f <- mvbash(Y, X, priors = pr, n_iter = 300, burnin = 100, n_chains = 2, seed = 1)
   expect_equal(dim(f$pattern_rb), c(6, 8))
   expect_equal(unname(rowSums(f$pattern_rb)), rep(1, 6), tolerance = 1e-10)
@@ -145,6 +150,23 @@ test_that("slab options fit, record lambda and survive update()", {
   fs <- mvbash(Y, X, n_iter = 200, burnin = 50, seed = 2)
   expect_null(mvbash:::slab_setup(mvbash:::resolve_priors(mvbash_priors(), 3, 1), fs$suff)$slab_cov)
   for (f in list(fm, fd)) expect_equal(dim(best_subset(f, predictors = 1:2)), c(2, 8))
+})
+
+test_that("single-trait pattern updates fit any q and use pattern frequencies", {
+  set.seed(6)
+  X <- matrix(rnorm(80 * 5), 80, 5)
+  Y <- matrix(rnorm(80 * 11), 80, 11)
+  Y[, 1:3] <- Y[, 1:3] + 1.2 * X[, 1]
+  f <- mvbash(Y, X, n_iter = 150, burnin = 50, pattern_update = "single")
+  expect_equal(f$settings$pattern_update, "single")
+  expect_equal(f$settings$priors$pattern, "size")
+  expect_null(f$pattern_rb)
+  expect_equal(dim(f$draws$size_prob), c(100, 11))
+  expect_equal(best_subset(f, predictors = 1)$best_subset, "y1+y2+y3")
+  expect_error(subset_pip(f, predictors = 1, estimator = "rb"), "Rao-Blackwellised")
+  g <- update(f, n_iter = 20)
+  expect_equal(g$settings$pattern_update, "single")
+  expect_length(g$draws$s2, 120)
 })
 
 test_that("thinning and the conditional sampler work", {

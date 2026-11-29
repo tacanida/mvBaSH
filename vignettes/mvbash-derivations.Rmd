@@ -287,7 +287,44 @@ $M$ among the draws. The sampler keeps the running sum (`state$rb_sum`,
 `fit$pattern_rb` holds the average.
 
 Cost: $\sum_k\binom qk O(k^3)$ per predictor, which is modest for
-$q\le 6$. Pattern priors are limited to $q\le10$.
+$q\le 6$. The joint step is limited to $q\le10$; §4.2c has no limit.
+
+### 4.2c Single-trait pattern step (`pattern_update = "single"`)
+
+The joint step of §4.2b evaluates all $2^q$ patterns per predictor. The
+single-trait step targets the same conditional $p(z_j\mid\cdot)$ by Gibbs
+updates of one coordinate at a time. For $k=1..q$, with $z^{(1)}$ and
+$z^{(0)}$ the current pattern with trait $k$ in and out:
+
+$$
+\mathrm{logit}\,P(z_{jk}=1\mid z_{j,-k},\cdot)=
+\log\pi(z^{(1)})+\ell_j(z^{(1)})-\log\pi(z^{(0)})-\ell_j(z^{(0)}),
+$$
+
+where:
+
+* $\log\pi(\emptyset)=\log(1-\pi^{(\gamma)}_j)$, so emptying the pattern
+  excludes the predictor;
+* $\log\pi(M)=\log\pi^{(\gamma)}_j+\log p(M)$;
+* $\ell_j$ is the $q\times q$ marginal of §4.2.
+
+The step then draws $b_j$ as in §4.1. Each step is a Gibbs update of the
+pattern conditional on everything but $b_j$, so the block is valid by the
+argument of §4.2.
+
+It costs $q+1$ Cholesky factorisations per predictor, like the paper's
+sampler, needs no pattern cache, and works for any $q$.
+
+Patterns of predictors in excluded groups are drawn from $p(M)$ without
+enumeration: first the size, from $P(|z|=k\mid z\ne\emptyset)$ with one
+uniform, then a uniformly random subset of that size, with one uniform per
+trait. No Rao–Blackwellised probabilities are kept, so `best_subset()` uses
+pattern frequencies.
+
+`pattern_update = "auto"` (the default) uses §4.2b for $q\le4$ and §4.2c
+otherwise. On the benchmark designs both were equally accurate. The joint
+step was more stable from run to run, but cost 1.2–4.8× more at $q=4$–$8$
+(`legacy/sim/benchmark_pattern_update.md`).
 
 ### 4.3 Collapsed group step: $(\alpha_g, b_S)$ for a group $S$
 
@@ -586,7 +623,11 @@ Measured per-iteration times (`legacy/sim/benchmark_speed.R`):
      the large-group fallback.
    * The Rao–Blackwellised pattern probabilities agree with the pattern
      frequencies of a long run.
-6. **Slab options.**
+6. **Single-trait pattern updates.** The C++ and R reference sweeps agree
+   for both pattern priors, crossed with the slab, collapse options and
+   large-group fallback. Single and joint updates give the same pattern
+   frequencies on a long run, and Geweke tests pass.
+7. **Slab options.**
    * The C++ and R reference sweeps agree for `"diag"` and `"mix"`, crossed
      with the pattern priors, the collapse options, the large-group fallback
      and the conditional sampler.

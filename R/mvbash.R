@@ -72,6 +72,23 @@
 #'   draws in the designs of the paper). The target posterior is the same
 #'   either way. `FALSE` gives the sampler of version 2.0. The \eqn{s^2} part
 #'   needs a proper prior and is skipped for the Jeffreys prior.
+#' @param pattern_update How the pattern priors `"size"` and `"independent"`
+#'   (see [mvbash_priors()]) update a predictor's trait pattern
+#'   (`docs/derivations.md`, sections 4.2b and 4.2c). Ignored for
+#'   `pattern = "paper"`.
+#'   * `"joint"` draws the pattern from all \eqn{2^q} patterns at once and
+#'     keeps Rao-Blackwellised pattern probabilities (`fit$pattern_rb`). It
+#'     needs \eqn{q \le 10}.
+#'   * `"single"` flips one trait at a time, like the paper's sampler, with
+#'     no limit on \eqn{q}.
+#'   * `"auto"` (default) uses `"joint"` for \eqn{q \le 4} and `"single"`
+#'     above.
+#'
+#'   In simulations (`legacy/sim/benchmark_pattern_update.md`) both recovered
+#'   best subsets equally well. `"joint"` gave more stable pattern
+#'   probabilities: two runs chose the same subset 98% of the time instead of
+#'   95%. It cost 1.2, 1.9 and 4.8 times the run time of `"single"` at
+#'   \eqn{q =} 4, 6 and 8.
 #' @param store_b Also store the effect sizes \eqn{b} (including those of
 #'   unselected coefficients). Only \eqn{B = Z \odot b} is needed for inference.
 #' @param keep_data Keep the standardized `X` and centred `Y` in the fit (used
@@ -118,7 +135,9 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
                    sampler = c("collapsed", "conditional"), n_chains = 1, cores = 1,
                    init = "screen", standardize = TRUE, max_block = 400,
                    store_b = FALSE, keep_data = TRUE, refresh = 100, seed = NULL,
-                   collapse_hyper = TRUE, verbose = FALSE) {
+                   collapse_hyper = TRUE, pattern_update = c("auto", "joint", "single"),
+                   verbose = FALSE) {
+  pattern_update <- match.arg(pattern_update)
   call <- match.call()
   sampler <- match.arg(sampler)
   if (!inherits(priors, "mvbash_priors")) {
@@ -128,14 +147,15 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
   n_chains <- as.integer(n_chains)
   if (n_chains < 1) stop("`n_chains` must be at least 1.", call. = FALSE)
   dat <- prepare_data(Y, X, group, A, standardize)
-  priors <- check_pattern(priors, sampler, dat$q)
+  if (pattern_update == "auto") pattern_update <- if (dat$q <= 4) "joint" else "single"
+  priors <- check_pattern(priors, sampler, dat$q, pattern_update)
   pr <- slab_setup(resolve_priors(priors, dat$q, ncol(dat$AMAT)), dat)
   if (!is.null(seed)) set.seed(seed)
   seeds <- if (n_chains > 1) sample.int(.Machine$integer.max, n_chains) else NULL
   settings <- list(n_iter = n_iter, burnin = burnin, thin = thin, sampler = sampler,
                    max_block = as.integer(max_block), store_b = store_b,
                    refresh = as.integer(refresh), priors = priors, standardize = standardize,
-                   collapse_hyper = isTRUE(collapse_hyper),
+                   collapse_hyper = isTRUE(collapse_hyper), pattern_update = pattern_update,
                    init = if (is.character(init)) init else "user")
   t0 <- proc.time()[["elapsed"]]
   runs <- run_chains(dat, pr, settings, init, seeds, cores, verbose)
@@ -143,15 +163,16 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
   build_fit(runs, dat, settings, call, keep_data)
 }
 
-# Pattern priors other than "paper" need the collapsed sampler and q <= 10.
+# Pattern priors other than "paper" need the collapsed sampler, and the joint
+# pattern update needs q <= 10.
 # The default "size" falls back to "paper"; an explicit choice is an error.
-check_pattern <- function(priors, sampler, q) {
+check_pattern <- function(priors, sampler, q, pattern_update = "joint") {
   pat <- if (is.null(priors$pattern)) "paper" else priors$pattern
   if (pat == "paper") return(priors)
   why <- if (sampler != "collapsed") {
     "needs `sampler = \"collapsed\"`"
-  } else if (q > 10) {
-    "enumerates 2^q patterns and needs q <= 10"
+  } else if (q > 10 && pattern_update == "joint") {
+    "with `pattern_update = \"joint\"` enumerates 2^q patterns and needs q <= 10"
   }
   if (is.null(why)) return(priors)
   if (isTRUE(priors$pattern_explicit)) {
@@ -284,7 +305,8 @@ run_one <- function(dat, pr, settings, state, n_iter, burnin, verbose) {
                         as.integer(settings$thin),
                         if (settings$sampler == "collapsed") 0L else 1L,
                         settings$max_block, settings$refresh, settings$store_b, verbose,
-                        collapse_code(settings, pr))
+                        collapse_code(settings, pr),
+                        if (identical(settings$pattern_update, "single")) 1L else 0L)
   out
 }
 

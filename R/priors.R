@@ -40,16 +40,21 @@
 #' its subset probabilities were better calibrated. Its weights learn slowly
 #' from a few causal predictors, though. When every causal predictor acts on
 #' all traits and \eqn{q} is large, `"paper"` or `"independent"` did better
-#' (by 4 to 8 points at \eqn{q = 6}). Predictor-level selection was the same
-#' under all three.
+#' (by 4 to 8 points at \eqn{q = 6}). A smaller `size_conc` (0.25) closed that
+#' gap, but lost about 3 points where sizes vary, so the default stays 1.
+#' Predictor-level selection was the same under all three.
 #'
-#' Both are sampled by drawing each \eqn{z_{gj}} from all \eqn{2^q} patterns
-#' at once, and the fit keeps Rao-Blackwellised pattern probabilities
-#' (`fit$pattern_rb`), which [best_subset()] and [subset_pip()] use. They need
-#' the collapsed sampler and \eqn{q \le 10}. If the default `"size"` cannot be
-#' used (`sampler = "conditional"` or \eqn{q > 10}), [mvbash()] falls back to
-#' `"paper"` with a message. If `"size"` or `"independent"` was chosen
-#' explicitly, it stops instead.
+#' Both need the collapsed sampler. They are sampled according to
+#' `pattern_update` in [mvbash()]:
+#' * for \eqn{q \le 4}, by default, each \eqn{z_{gj}} is drawn from all
+#'   \eqn{2^q} patterns at once, and the fit keeps Rao-Blackwellised pattern
+#'   probabilities (`fit$pattern_rb`), which [best_subset()] and
+#'   [subset_pip()] use;
+#' * otherwise, one trait at a time, with no limit on \eqn{q}.
+#'
+#' With `sampler = "conditional"`, the default `"size"` falls back to
+#' `"paper"` with a message, and an explicit `"size"` or `"independent"`
+#' stops with an error.
 #'
 #' @section Slab:
 #' The prior of an effect row is \eqn{b_{gj} \sim N_q(0, s^2 U)}

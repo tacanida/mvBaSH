@@ -24,6 +24,7 @@ mvbash(
   refresh = 100,
   seed = NULL,
   collapse_hyper = TRUE,
+  pattern_update = c("auto", "joint", "single"),
   verbose = FALSE
 )
 }
@@ -91,6 +92,26 @@ prior and mix very slowly (effective sample sizes of 10 to 40 per 2000
 draws in the designs of the paper). The target posterior is the same
 either way. \code{FALSE} gives the sampler of version 2.0. The \eqn{s^2} part
 needs a proper prior and is skipped for the Jeffreys prior.}
+
+\item{pattern_update}{How the pattern priors \code{"size"} and \code{"independent"}
+(see \code{\link[=mvbash_priors]{mvbash_priors()}}) update a predictor's trait pattern
+(\code{docs/derivations.md}, sections 4.2b and 4.2c). Ignored for
+\code{pattern = "paper"}.
+\itemize{
+\item \code{"joint"} draws the pattern from all \eqn{2^q} patterns at once and
+keeps Rao-Blackwellised pattern probabilities (\code{fit$pattern_rb}). It
+needs \eqn{q \le 10}.
+\item \code{"single"} flips one trait at a time, like the paper's sampler, with
+no limit on \eqn{q}.
+\item \code{"auto"} (default) uses \code{"joint"} for \eqn{q \le 4} and \code{"single"}
+above.
+}
+
+In simulations (\code{legacy/sim/benchmark_pattern_update.md}) both recovered
+best subsets equally well. \code{"joint"} gave more stable pattern
+probabilities: two runs chose the same subset 98\% of the time instead of
+95\%. It cost 1.2, 1.9 and 4.8 times the run time of \code{"single"} at
+\eqn{q =} 4, 6 and 8.}
 
 \item{verbose}{Print progress.}
 }

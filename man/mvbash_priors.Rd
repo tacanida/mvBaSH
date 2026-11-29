@@ -94,16 +94,23 @@ recovered the exact trait subset 4.7 points more often than \code{"paper"}, and
 its subset probabilities were better calibrated. Its weights learn slowly
 from a few causal predictors, though. When every causal predictor acts on
 all traits and \eqn{q} is large, \code{"paper"} or \code{"independent"} did better
-(by 4 to 8 points at \eqn{q = 6}). Predictor-level selection was the same
-under all three.
+(by 4 to 8 points at \eqn{q = 6}). A smaller \code{size_conc} (0.25) closed that
+gap, but lost about 3 points where sizes vary, so the default stays 1.
+Predictor-level selection was the same under all three.
 
-Both are sampled by drawing each \eqn{z_{gj}} from all \eqn{2^q} patterns
-at once, and the fit keeps Rao-Blackwellised pattern probabilities
-(\code{fit$pattern_rb}), which \code{\link[=best_subset]{best_subset()}} and \code{\link[=subset_pip]{subset_pip()}} use. They need
-the collapsed sampler and \eqn{q \le 10}. If the default \code{"size"} cannot be
-used (\code{sampler = "conditional"} or \eqn{q > 10}), \code{\link[=mvbash]{mvbash()}} falls back to
-\code{"paper"} with a message. If \code{"size"} or \code{"independent"} was chosen
-explicitly, it stops instead.
+Both need the collapsed sampler. They are sampled according to
+\code{pattern_update} in \code{\link[=mvbash]{mvbash()}}:
+\itemize{
+\item for \eqn{q \le 4}, by default, each \eqn{z_{gj}} is drawn from all
+\eqn{2^q} patterns at once, and the fit keeps Rao-Blackwellised pattern
+probabilities (\code{fit$pattern_rb}), which \code{\link[=best_subset]{best_subset()}} and
+\code{\link[=subset_pip]{subset_pip()}} use;
+\item otherwise, one trait at a time, with no limit on \eqn{q}.
+}
+
+With \code{sampler = "conditional"}, the default \code{"size"} falls back to
+\code{"paper"} with a message, and an explicit \code{"size"} or \code{"independent"}
+stops with an error.
 }
 
 \section{Slab}{
