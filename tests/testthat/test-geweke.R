@@ -142,10 +142,19 @@ test_that("conditional and collapsed samplers agree on a fixed data set", {
 # Geweke test for the pattern priors (section 2b). The prior draw follows the
 # pattern model: gamma_j ~ Ber(pi_gamma_j), and an included predictor draws its
 # pattern from p(M | z != 0).
-geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L) {
+geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "sigma",
+                           sampler = "collapsed") {
   g <- geweke_setup(seed)
-  g$pr$pattern <- if (pattern == "independent") 1L else 2L
+  g$pr$pattern <- match(pattern, c("paper", "independent", "size")) - 1L
   g$pr$size_conc <- 1.5
+  # Slab (section 2c) with a fixed S_Y, as the sampler treats it.
+  g$pr$slab <- match(slab, c("sigma", "diag", "mix")) - 1L
+  g$pr$slab_cov <- matrix(c(4, 1.5, 1.5, 3), 2)
+  g$pr$lambda_grid <- seq(0, 1, length.out = 21)
+  slab_U <- function(lam) {
+    D <- diag(diag(g$pr$slab_cov))
+    if (slab == "diag") D else (1 - lam) * D + lam * g$pr$slab_cov
+  }
   dat <- g$dat; pr <- g$pr; X <- g$X; n <- g$n; p <- g$p; q <- g$q
   G <- dat$G; g1 <- dat$group0 + 1; single <- tabulate(g1, G) == 1
   prior_draw <- function() {
@@ -154,21 +163,30 @@ geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L) {
     pa <- rbeta(1, 2, 2); d <- rnorm(2, pr$d_mean, sqrt(pr$d_var))
     pg <- pnorm(drop(dat$AMAT %*% d)); alpha <- rbinom(G, 1, pa); alpha[single] <- 1
     gamma <- rbinom(p, 1, pg)
-    if (pattern == "independent") {
+    lambda <- if (slab == "mix") sample(pr$lambda_grid, 1) else 1  # a parameter only for "mix"
+    if (pattern == "paper") {
+      po <- rbeta(1, 2, 2); w <- rep(1 / q, q)
+    } else if (pattern == "independent") {
       po <- rbeta(1, 2, 2); w <- rep(1 / q, q)
       pat <- function() repeat { z <- rbinom(q, 1, po); if (any(z == 1)) return(z) }
     } else {
       w <- rgamma(q, pr$size_conc); w <- w / sum(w); po <- sum(seq_len(q) * w) / q
       pat <- function() { z <- rep(0, q); z[sample.int(q, sample.int(q, 1, prob = w))] <- 1; z }
     }
-    omega <- matrix(0, p, q)
-    for (j in which(gamma == 1)) omega[j, ] <- pat()
-    b <- matrix(rnorm(p * q), p, q) %*% chol(s2 * Sigma)
+    if (pattern == "paper") {
+      omega <- matrix(rbinom(p * q, 1, po), p, q)
+    } else {
+      omega <- matrix(0, p, q)
+      for (j in which(gamma == 1)) omega[j, ] <- pat()
+    }
+    U <- if (slab == "sigma") Sigma else slab_U(lambda)
+    b <- matrix(rnorm(p * q), p, q) %*% chol(s2 * U)
     list(b = b, B = omega * (alpha[g1] * gamma) * b, Sigma = Sigma, Omega = solve(Sigma),
          omega = omega, alpha = alpha, gamma = gamma, d = d, chi = rep(0, p), pi_gamma = pg,
-         s2 = s2, pi_alpha = pa, pi_omega = po, w = w)
+         s2 = s2, pi_alpha = pa, pi_omega = po, lambda = lambda, w = w)
   }
   tf <- function(st) c(s2 = st$s2, pa = st$pi_alpha, po = st$pi_omega, w1 = st$w[1],
+                       lam = st$lambda, S11 = st$Sigma[1, 1],
                        d0 = st$d[1], d1 = st$d[2], S12 = st$Sigma[1, 2],
                        z = mean(st$B != 0), al = sum(st$alpha), ga = sum(st$gamma),
                        full = sum(rowSums(st$omega) == q), B11 = st$B[1, 1],
@@ -181,7 +199,7 @@ geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L) {
     Y <- X %*% st$B + matrix(rnorm(n * q), n, q) %*% chol(st$Sigma)
     dat$Y <- Y; dat$XtY <- crossprod(X, Y); dat$YtY <- crossprod(Y)
     st$W <- dat$XtY - dat$XtX %*% st$B
-    st <- cpp_sweeps(dat, st, pr, "collapsed", max_block = max_block, collapse = 3L)$state
+    st <- cpp_sweeps(dat, st, pr, sampler, max_block = max_block, collapse = 3L)$state
     out[i, ] <- tf(st)
   }
   bm_se <- function(x, nb = 50) {
@@ -207,5 +225,27 @@ test_that("Geweke test passes for the size pattern prior", {
 test_that("Geweke test passes for the size pattern prior with the large-group fallback", {
   skip_on_cran()
   z <- geweke_pattern("size", 23, max_block = 2L)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+# The paper's pattern prior mixes slowly in these short joint chains; with
+# 30000 sweeps the batch-means SE understates the error and max |z| wanders to
+# about 3.4 for some seeds without growing with the chain length (seed 31:
+# 3.46 at 30000, 1.35 at 90000). Hence the longer chains.
+test_that("Geweke test passes for slab = diag (paper pattern)", {
+  skip_on_cran()
+  z <- geweke_pattern("paper", 31, M = 90000, slab = "diag")
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for slab = mix (paper pattern)", {
+  skip_on_cran()
+  z <- geweke_pattern("paper", 32, M = 90000, slab = "mix")
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for slab = mix with the size prior and the large-group fallback", {
+  skip_on_cran()
+  z <- geweke_pattern("size", 33, slab = "mix", max_block = 2L)
   expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
 })

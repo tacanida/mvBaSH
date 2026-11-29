@@ -13,7 +13,8 @@ mvbash_priors(
   Sigma_df = NULL,
   Sigma_scale = NULL,
   pattern = c("size", "paper", "independent"),
-  size_conc = 1
+  size_conc = 1,
+  slab = c("sigma", "diag", "mix")
 )
 }
 \arguments{
@@ -42,6 +43,9 @@ paper's choice \eqn{IW(q, I_q)}.}
 
 \item{size_conc}{Concentration \eqn{c} of the Dirichlet prior on the size
 weights (\code{pattern = "size"} only).}
+
+\item{slab}{Covariance shape of the effect prior: \code{"sigma"} (default),
+\code{"diag"} or \code{"mix"}; see Slab.}
 }
 \value{
 A list of class \code{mvbash_priors}.
@@ -100,6 +104,33 @@ the collapsed sampler and \eqn{q \le 10}. If the default \code{"size"} cannot be
 used (\code{sampler = "conditional"} or \eqn{q > 10}), \code{\link[=mvbash]{mvbash()}} falls back to
 \code{"paper"} with a message. If \code{"size"} or \code{"independent"} was chosen
 explicitly, it stops instead.
+}
+
+\section{Slab}{
+
+The prior of an effect row is \eqn{b_{gj} \sim N_q(0, s^2 U)}
+(\code{docs/derivations.md}, section 2c):
+\itemize{
+\item \code{"sigma"} (default): \eqn{U = \Sigma}, the residual covariance (the
+paper). Effects are a priori correlated like the residuals.
+\item \code{"diag"}: \eqn{U = D}, the diagonal of the sample covariance \eqn{S_Y}
+of the (centred) traits. Effects on different traits are a priori
+independent, and \eqn{s^2} keeps the same scale.
+\item \code{"mix"}: \eqn{U = (1 - \lambda) D + \lambda S_Y}, with \eqn{\lambda}
+uniform on a grid of 21 values in \eqn{[0, 1]} and learned from the
+data. \eqn{\lambda = 0} is \code{"diag"}; \eqn{\lambda = 1} correlates effects
+like the traits.
+}
+
+\eqn{S_Y = Y^\top Y / (n - 1)} is computed once from the data, so \code{"diag"}
+and \code{"mix"} use a data-based (empirical Bayes) scale. With either, the
+prior of \eqn{b} no longer involves \eqn{\Sigma}, and the update of
+\eqn{\Sigma} uses the likelihood only.
+
+In simulations (\code{legacy/sim/benchmark_slabs.md} in the source repository)
+neither \code{"diag"} nor \code{"mix"} beat the default, even when the true effects
+were uncorrelated across traits. A single locus carries little information
+about \eqn{\lambda}.
 
 Singleton groups have \eqn{\alpha_g} fixed at 1 (Remark 7 of the paper:
 for a singleton \eqn{\alpha_g} and \eqn{\gamma_{gj}} play the same role) and

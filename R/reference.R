@@ -53,12 +53,12 @@ ref_partial_resid <- function(X, Y, B, S) {
 }
 
 # Joint precision and linear term of vec_row(b_S) given Z_S (section 4.3).
-ref_group_system <- function(X, Y, B, S, ZS, Omega, s2) {
+ref_group_system <- function(X, Y, B, S, ZS, Omega, s2, Uinv = Omega) {
   m <- length(S)
   RS <- ref_partial_resid(X, Y, B, S)
   zv <- as.vector(t(ZS))
   P <- kronecker(crossprod(X[, S, drop = FALSE]), Omega) * outer(zv, zv) +
-    kronecker(diag(m), Omega / s2)
+    kronecker(diag(m), Uinv / s2)
   h <- zv * as.vector(t(RS %*% Omega))
   ref_gauss(P, h)
 }
@@ -78,7 +78,7 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   # Row draw of b_j given z_j: exact (section 4.1) or equation (S1.2).
   draw_row <- function(z, r, cj, Om, s2) {
     if (variant != "supp_b") {
-      return(ref_draw(ref_gauss(cj * Om * outer(z, z) + Om / s2, z * as.numeric(Om %*% r))))
+      return(ref_draw(ref_gauss(cj * Om * outer(z, z) + Uinv / s2, z * as.numeric(Om %*% r))))
     }
     f <- (1 / (1 + cj * s2))^(z / 2)
     V <- s2 * outer(f, f) * Sig
@@ -98,6 +98,15 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   gamma <- st$gamma
   omega <- st$omega
   pattern <- if (is.null(pr$pattern)) 0L else pr$pattern
+  # Slab (section 2c): b_j ~ N(0, s2 U); Uinv / s2 is the prior precision.
+  slab <- if (is.null(pr$slab)) 0L else pr$slab
+  slab_U <- function(lam) {
+    D <- diag(diag(pr$slab_cov), q)
+    if (slab == 1) D else (1 - lam) * D + lam * pr$slab_cov
+  }
+  lambda <- if (is.null(st$lambda)) 1 else st$lambda
+  Ush <- if (slab == 0) Sig else slab_U(lambda)
+  Uinv <- if (slab == 0) st$Omega else solve(Ush)
   w <- if (is.null(st$w)) rep(1 / q, q) else st$w
   if (pattern > 0) {
     if (sampler != "collapsed") stop("Pattern priors need the collapsed sampler.")
@@ -105,8 +114,8 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   }
 
   if (sampler == "collapsed") {
-    lml0 <- -0.5 * (as.numeric(determinant(Om)$modulus) - q * log(s2))
-    Uprior <- chol(Om / s2)
+    lml0 <- -0.5 * (as.numeric(determinant(Uinv)$modulus) - q * log(s2))
+    Uprior <- chol(Uinv / s2)
     for (k in seq_len(G)) {
       if (single[k]) next
       S <- members[[k]]
@@ -121,7 +130,7 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
         B[S, ] <- alpha[k] * Bon
         next
       }
-      g <- ref_group_system(X, Y, B, S, ZS, Om, s2)
+      g <- ref_group_system(X, Y, B, S, ZS, Om, s2, Uinv)
       alpha[k] <- ref_bern(ref_logit(st$pi_alpha) + ref_lml(g) - m * lml0)
       if (alpha[k] == 1) {
         b[S, ] <- matrix(ref_draw(g), m, q, byrow = TRUE)
@@ -135,7 +144,7 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
       aj <- alpha[group0[j] + 1L]
       r <- as.numeric(ref_partial_resid(X, Y, B, j))
       cj <- sum(X[, j]^2)
-      sys <- function(z) ref_gauss(cj * Om * outer(z, z) + Om / s2, z * as.numeric(Om %*% r))
+      sys <- function(z) ref_gauss(cj * Om * outer(z, z) + Uinv / s2, z * as.numeric(Om %*% r))
       om <- omega[j, ]
       if (pattern > 0) {
         # Section 4.2b, through the full q x q system as a check on the C++.
@@ -212,37 +221,64 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   }
 
   Z <- omega * (alpha[group0 + 1L] * gamma)
+  # Inactive cells of b from their prior given the active ones (section 4.5b).
+  redraw_inactive <- function(b) {
+    for (j in seq_len(p)) {
+      M <- which(Z[j, ] != 0)
+      I <- which(Z[j, ] == 0)
+      if (!length(I)) next
+      if (!length(M)) {
+        b[j, ] <- backsolve(chol(Uinv / s2), stats::rnorm(q))
+        next
+      }
+      OII <- Uinv[I, I, drop = FALSE]
+      mean <- -solve(OII, Uinv[I, M, drop = FALSE] %*% b[j, M])
+      b[j, I] <- as.numeric(mean) + backsolve(chol(OII / s2), stats::rnorm(length(I)))
+    }
+    b
+  }
   if (bitwAnd(collapse, 1L)) {
     # (s2, b_inactive) as one block (section 4.5b).
     nact <- sum(Z != 0)
     quad <- 0
     for (j in seq_len(p)) {
       M <- which(Z[j, ] != 0)
-      if (length(M)) quad <- quad + sum(b[j, M] * solve(Sig[M, M, drop = FALSE], b[j, M]))
+      if (length(M)) quad <- quad + sum(b[j, M] * solve(Ush[M, M, drop = FALSE], b[j, M]))
     }
     s2 <- 1 / stats::rgamma(1, pr$s2[1] + 0.5 * nact, rate = pr$s2[2] + 0.5 * quad)
-    for (j in seq_len(p)) {
-      M <- which(Z[j, ] != 0)
-      I <- which(Z[j, ] == 0)
-      if (!length(I)) next
-      if (!length(M)) {
-        b[j, ] <- backsolve(chol(Om / s2), stats::rnorm(q))
-        next
-      }
-      OII <- Om[I, I, drop = FALSE]
-      mean <- -solve(OII, Om[I, M, drop = FALSE] %*% b[j, M])
-      b[j, I] <- as.numeric(mean) + backsolve(chol(OII / s2), stats::rnorm(length(I)))
-    }
+    b <- redraw_inactive(b)
   } else {
     # s2 (section 4.5).
     s2 <- 1 / stats::rgamma(1, pr$s2[1] + 0.5 * p * q,
-                            rate = pr$s2[2] + 0.5 * sum((b %*% Om) * b))
+                            rate = pr$s2[2] + 0.5 * sum((b %*% Uinv) * b))
   }
-  # Sigma (section 4.6), Bartlett decomposition of Omega ~ W(df, S^{-1}).
+  if (slab == 2) {
+    # lambda on its grid (section 4.5c).
+    cl1 <- bitwAnd(collapse, 1L) > 0
+    lp <- vapply(pr$lambda_grid, function(lam) {
+      Ug <- s2 * slab_U(lam)
+      tot <- 0
+      for (j in seq_len(p)) {
+        M <- if (cl1) which(Z[j, ] != 0) else seq_len(q)
+        if (!length(M)) next
+        Lc <- t(chol(Ug[M, M, drop = FALSE]))
+        y <- forwardsolve(Lc, b[j, M])
+        tot <- tot - 0.5 * sum(y^2) - sum(log(diag(Lc)))
+      }
+      tot
+    }, numeric(1))
+    pw <- exp(lp - max(lp))
+    lambda <- pr$lambda_grid[ref_categorical(pw / sum(pw)) + 1L]
+    Ush <- slab_U(lambda)
+    Uinv <- solve(Ush)
+    if (cl1) b <- redraw_inactive(b)
+  }
+  # Sigma (section 4.6; 4.6b for slab = "diag" / "mix"), Bartlett
+  # decomposition of Omega ~ W(df, S^{-1}).
   E <- Y - X %*% B
-  S <- pr$Sigma_scale + crossprod(E) + crossprod(b) / s2
+  S <- pr$Sigma_scale + crossprod(E) + if (slab == 0) crossprod(b) / s2 else 0
   S <- (S + t(S)) / 2
-  df <- pr$Sigma_df + n + p
+  df <- pr$Sigma_df + n + if (slab == 0) p else 0
   L <- t(chol(solve(S)))
   Am <- matrix(0, q, q)
   for (i in seq_len(q)) Am[i, i] <- sqrt(stats::rchisq(1, df - (i - 1)))
@@ -332,5 +368,5 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
 
   list(b = b, B = B, W = crossprod(X, Y - X %*% B), Sigma = Sigma, Omega = Om, omega = omega,
        alpha = alpha, gamma = gamma, d = d, chi = chi, pi_gamma = pi_gamma, s2 = s2,
-       pi_alpha = pi_alpha, pi_omega = pi_omega, w = w)
+       pi_alpha = pi_alpha, pi_omega = pi_omega, lambda = lambda, w = w)
 }

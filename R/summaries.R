@@ -278,6 +278,11 @@ print.mvbash <- function(x, ...) {
     cat(sprintf("  pattern prior \"%s\"; P(size = 1..q | included):", pat),
         sprintf("%.2f", colMeans(d$size_prob)), "\n")
   }
+  sl <- if (is.null(st$priors$slab)) "sigma" else st$priors$slab
+  if (sl != "sigma") {
+    cat(sprintf("  slab \"%s\"%s\n", sl,
+                if (sl == "mix") sprintf(", posterior mean lambda %.2f", mean(d$lambda)) else ""))
+  }
   invisible(x)
 }
 

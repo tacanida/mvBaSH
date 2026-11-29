@@ -113,6 +113,33 @@ over-dispersed effective prior on patterns that favoured sizes 1 and $q$
 (`legacy/sim/diagnose_subsets.md`, section 3). The size prior instead models
 the size distribution explicitly.
 
+## 2c. Slab options (`mvbash_priors(slab = )`)
+
+§2 uses $b_j\sim N(0,s^2\Sigma)$: a priori, effects are correlated across
+traits exactly like the residuals. In general,
+
+$$
+b_j\overset{iid}\sim N_q(0,\ s^2U),\qquad
+U=\begin{cases}\Sigma & \texttt{"sigma"}\ (\text{§2})\\ D & \texttt{"diag"}\\ (1-\lambda)D+\lambda S_Y & \texttt{"mix"}\end{cases}
+$$
+
+Here $S_Y=Y^\top Y/(n-1)$ is the sample covariance of the centred traits,
+computed once from the data, and $D=\mathrm{diag}(S_Y)$. For `"mix"`,
+$\lambda$ has a uniform prior on $\{0,0.05,\dots,1\}$. Using $S_Y$ is an
+empirical-Bayes choice. Its diagonal keeps $s^2$ on the scale of §2 (effect
+variance relative to trait variance), and it does not involve $\Sigma$. As a
+result:
+
+* everywhere in §4, the prior precision $\Omega/s^2$ of $b_j$ becomes
+  $U^{-1}/s^2$, and $\Sigma_{MM}$ in §4.5b becomes $U_{MM}$;
+* the prior of $b$ drops out of the $\Sigma$ update (§4.6b).
+
+In `legacy/sim/diagnose_subsets.md`, the right slab mattered as much as
+anything else, and in both directions. With an oracle, the diagonal slab
+lost 4–32 points of exact subset recovery when effects really were
+correlated like $\Sigma$, and gained 4–8 points when they were independent.
+`"mix"` learns where the data lie between the two.
+
 ## 3. Joint posterior
 
 $$
@@ -344,6 +371,20 @@ With no active cells, the $s^2$ conditional is the prior, so the step needs a
 proper prior. It is skipped (§4.5 is used) for the Jeffreys prior
 $a_s=b_s=0$.
 
+### 4.5c Slab mixing weight $\lambda$ (`slab = "mix"`)
+
+On the grid $\Lambda$,
+
+$$
+P(\lambda\mid\cdot)\propto\prod_j N\!\left(b_{j,M_j};\ 0,\ s^2U_{M_jM_j}(\lambda)\right),\qquad\lambda\in\Lambda.
+$$
+
+With `collapse_hyper = TRUE`, $M_j$ is the active set of row $j$. The
+inactive cells are integrated out, as for $s^2$ in §4.5b, and redrawn from
+$N(0,s^2U(\lambda))$ given the active ones afterwards. Otherwise
+$M_j=\{1..q\}$ for all rows. Either way, it is an exact draw from a
+discrete conditional, using one uniform.
+
 ### 4.6 Residual covariance $\Sigma$
 
 Collecting the powers of $|\Sigma|$ ($n$ from the likelihood, $p$ from the
@@ -357,6 +398,11 @@ $$
 covariance $s^2\Sigma$, so the term is $s^{-2}b^\top b$; version 1.0 had this
 right. The code computes $E^\top E = Y^\top Y - (X^\top Y)^\top B - B^\top W$
 and draws $\Omega\sim\mathcal W(\nu, S^{-1})$ by the Bartlett decomposition.
+
+### 4.6b $\Sigma$ with `slab = "diag"` or `"mix"`
+
+$U$ does not involve $\Sigma$, so the prior of $b$ drops out:
+$\Sigma\mid\cdot\sim IW(\nu_0+n,\ \Psi+E^\top E)$.
 
 ### 4.7 $\pi^{(\alpha)}$
 
@@ -540,6 +586,11 @@ Measured per-iteration times (`legacy/sim/benchmark_speed.R`):
      the large-group fallback.
    * The Rao–Blackwellised pattern probabilities agree with the pattern
      frequencies of a long run.
+6. **Slab options.**
+   * The C++ and R reference sweeps agree for `"diag"` and `"mix"`, crossed
+     with the pattern priors, the collapse options, the large-group fallback
+     and the conditional sampler.
+   * Geweke tests (with a fixed $S_Y$) pass for both slabs.
 
 ## 7. Sensitivity to the $s^2$ prior
 

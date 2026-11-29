@@ -51,6 +51,29 @@
 #' `"paper"` with a message. If `"size"` or `"independent"` was chosen
 #' explicitly, it stops instead.
 #'
+#' @section Slab:
+#' The prior of an effect row is \eqn{b_{gj} \sim N_q(0, s^2 U)}
+#' (`docs/derivations.md`, section 2c):
+#' * `"sigma"` (default): \eqn{U = \Sigma}, the residual covariance (the
+#'   paper). Effects are a priori correlated like the residuals.
+#' * `"diag"`: \eqn{U = D}, the diagonal of the sample covariance \eqn{S_Y}
+#'   of the (centred) traits. Effects on different traits are a priori
+#'   independent, and \eqn{s^2} keeps the same scale.
+#' * `"mix"`: \eqn{U = (1 - \lambda) D + \lambda S_Y}, with \eqn{\lambda}
+#'   uniform on a grid of 21 values in \eqn{[0, 1]} and learned from the
+#'   data. \eqn{\lambda = 0} is `"diag"`; \eqn{\lambda = 1} correlates effects
+#'   like the traits.
+#'
+#' \eqn{S_Y = Y^\top Y / (n - 1)} is computed once from the data, so `"diag"`
+#' and `"mix"` use a data-based (empirical Bayes) scale. With either, the
+#' prior of \eqn{b} no longer involves \eqn{\Sigma}, and the update of
+#' \eqn{\Sigma} uses the likelihood only.
+#'
+#' In simulations (`legacy/sim/benchmark_slabs.md` in the source repository)
+#' neither `"diag"` nor `"mix"` beat the default, even when the true effects
+#' were uncorrelated across traits. A single locus carries little information
+#' about \eqn{\lambda}.
+#'
 #' Singleton groups have \eqn{\alpha_g} fixed at 1 (Remark 7 of the paper:
 #' for a singleton \eqn{\alpha_g} and \eqn{\gamma_{gj}} play the same role) and
 #' do not enter the update of \eqn{\pi^{(\alpha)}}.
@@ -66,6 +89,8 @@
 #'   \eqn{\pi^{(\omega)}}.
 #' @param pattern Prior on the trait pattern of a predictor: `"size"`
 #'   (default), `"paper"` or `"independent"`; see Pattern priors.
+#' @param slab Covariance shape of the effect prior: `"sigma"` (default),
+#'   `"diag"` or `"mix"`; see Slab.
 #' @param size_conc Concentration \eqn{c} of the Dirichlet prior on the size
 #'   weights (`pattern = "size"` only).
 #' @param d_mean,d_var Prior means and variances of the probit coefficients
@@ -84,7 +109,8 @@
 mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1),
                           d_mean = c(0, 0), d_var = c(5, 5), Sigma_df = NULL,
                           Sigma_scale = NULL, pattern = c("size", "paper", "independent"),
-                          size_conc = 1) {
+                          size_conc = 1, slab = c("sigma", "diag", "mix")) {
+  slab <- match.arg(slab)
   pattern_explicit <- !missing(pattern)
   pattern <- match.arg(pattern)
   if (!is.numeric(size_conc) || length(size_conc) != 1 || !(size_conc > 0)) {
@@ -117,7 +143,7 @@ mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1)
   structure(list(s2 = s2, pi_alpha = pi_alpha, pi_omega = pi_omega, d_mean = d_mean,
                  d_var = d_var, Sigma_df = Sigma_df, Sigma_scale = Sigma_scale,
                  pattern = pattern, size_conc = size_conc,
-                 pattern_explicit = pattern_explicit),
+                 pattern_explicit = pattern_explicit, slab = slab),
             class = "mvbash_priors")
 }
 
@@ -132,6 +158,10 @@ print.mvbash_priors <- function(x, ...) {
                                independent = "independent omega given inclusion",
                                size = sprintf("size, w ~ Dirichlet(%g)", x$size_conc)), "\n")
   if (pat != "size") cat(sprintf("  pi_omega  : Beta(%g, %g)\n", x$pi_omega[1], x$pi_omega[2]))
+  sl <- if (is.null(x$slab)) "sigma" else x$slab
+  cat("  slab      :", switch(sl, sigma = "b ~ N(0, s2 Sigma)", diag = "b ~ N(0, s2 diag(S_Y))",
+                             mix = "b ~ N(0, s2 [(1 - lambda) diag(S_Y) + lambda S_Y]), lambda on [0, 1]"),
+      "\n")
   cat(sprintf("  d0, d1    : N(%g, %g), N(%g, %g)  [pi_gamma = Phi(d0 + d1 A)]\n",
               x$d_mean[1], x$d_var[1], x$d_mean[2], x$d_var[2]))
   df <- if (is.null(x$Sigma_df)) "q" else format(x$Sigma_df)
@@ -154,7 +184,23 @@ resolve_priors <- function(priors, q, r) {
        pi_omega = as.numeric(priors$pi_omega), d_mean = as.numeric(priors$d_mean[seq_len(r)]),
        d_var = as.numeric(priors$d_var[seq_len(r)]), Sigma_df = as.numeric(df),
        Sigma_scale = unname(as.matrix(Psi)), pattern = pattern_code(priors),
-       size_conc = if (is.null(priors$size_conc)) 1 else as.numeric(priors$size_conc))
+       size_conc = if (is.null(priors$size_conc)) 1 else as.numeric(priors$size_conc),
+       slab = slab_code(priors))
+}
+
+slab_code <- function(priors) {
+  sl <- if (is.null(priors$slab)) "sigma" else priors$slab
+  match(sl, c("sigma", "diag", "mix")) - 1L
+}
+
+# Data-based slab shape for slab = "diag" / "mix": S_Y = Y'Y / (n - 1) of the
+# centred traits, and the grid of lambda.
+slab_setup <- function(pr, dat) {
+  if (pr$slab == 0) return(pr)
+  S <- dat$YtY / (dat$n - 1)
+  pr$slab_cov <- unname((S + t(S)) / 2)
+  pr$lambda_grid <- seq(0, 1, length.out = 21)
+  pr
 }
 
 pattern_code <- function(priors) {

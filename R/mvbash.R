@@ -129,7 +129,7 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
   if (n_chains < 1) stop("`n_chains` must be at least 1.", call. = FALSE)
   dat <- prepare_data(Y, X, group, A, standardize)
   priors <- check_pattern(priors, sampler, dat$q)
-  pr <- resolve_priors(priors, dat$q, ncol(dat$AMAT))
+  pr <- slab_setup(resolve_priors(priors, dat$q, ncol(dat$AMAT)), dat)
   if (!is.null(seed)) set.seed(seed)
   seeds <- if (n_chains > 1) sample.int(.Machine$integer.max, n_chains) else NULL
   settings <- list(n_iter = n_iter, burnin = burnin, thin = thin, sampler = sampler,
@@ -272,7 +272,7 @@ init_state <- function(dat, pr, init) {
   list(b = b, B = B, W = dat$XtY - dat$XtX %*% B, Sigma = Sigma, Omega = solve(Sigma),
        omega = omega, alpha = alpha, gamma = gamma, d = d, chi = rep(0, p),
        pi_gamma = as.numeric(stats::pnorm(dat$AMAT %*% d)), s2 = s2, pi_alpha = 0.5,
-       pi_omega = 0.5, w = rep(1 / q, q), rb_sum = matrix(0, 0, 0), rb_n = 0)
+       pi_omega = 0.5, lambda = 0.5, w = rep(1 / q, q), rb_sum = matrix(0, 0, 0), rb_n = 0)
 }
 
 # ---------------------------------------------------------------------------
@@ -329,6 +329,7 @@ bind_draws <- function(runs) {
               s2 = unlist(lapply(dl, `[[`, "s2")), pi_alpha = unlist(lapply(dl, `[[`, "pi_alpha")),
               pi_omega = unlist(lapply(dl, `[[`, "pi_omega")),
               size_prob = do.call(rbind, lapply(dl, `[[`, "size_prob")),
+              lambda = unlist(lapply(dl, `[[`, "lambda")),
               loglik = unlist(lapply(dl, `[[`, "loglik")),
               chain = rep(seq_along(dl), vapply(dl, function(x) length(x$s2), numeric(1))))
   if (!is.null(dl[[1]]$b)) out$b <- cat3("b")
@@ -405,9 +406,12 @@ update.mvbash <- function(object, n_iter = 1000, priors = NULL, append = TRUE, c
   dat$predictor_names <- object$predictor_names
   dat$trait_names <- object$trait_names
   dat$group <- object$group
-  pr <- resolve_priors(settings$priors, dat$q, ncol(dat$AMAT))
+  pr <- slab_setup(resolve_priors(settings$priors, dat$q, ncol(dat$AMAT)), dat)
   if (pr$pattern != pattern_code(object$settings$priors)) {
     stop("`update()` cannot change the pattern prior; refit with mvbash().", call. = FALSE)
+  }
+  if (pr$slab != slab_code(object$settings$priors)) {
+    stop("`update()` cannot change the slab; refit with mvbash().", call. = FALSE)
   }
   n_chains <- length(object$state)
   if (!append) object$state <- lapply(object$state, function(s) {
@@ -441,6 +445,7 @@ update.mvbash <- function(object, n_iter = 1000, priors = NULL, append = TRUE, c
                    pi_alpha = cv(old$pi_alpha, new$pi_alpha),
                    pi_omega = cv(old$pi_omega, new$pi_omega), loglik = cv(old$loglik, new$loglik),
                    size_prob = if (!is.null(old$size_prob)) rb(old$size_prob, new$size_prob),
+                   lambda = if (!is.null(old$lambda)) cv(old$lambda, new$lambda),
                    chain = cv(old$chain, new$chain))
     if (!is.null(old$b) && !is.null(new$b)) merged$b <- cat3(old$b, new$b)
     object$draws <- merged

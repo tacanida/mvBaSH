@@ -125,6 +125,28 @@ test_that("pattern priors fit, keep RB pattern probabilities and update them", {
   expect_equal(unname(fp$draws$size_prob[1, ]), dbinom(1:3, 3, po) / (1 - (1 - po)^3))
 })
 
+test_that("slab options fit, record lambda and survive update()", {
+  set.seed(5)
+  X <- matrix(rnorm(80 * 6), 80, 6)
+  Y <- X[, 1:2] %*% matrix(c(1, 0, 0, 1, 0, .8), 2) + matrix(rnorm(240), 80, 3)
+  expect_error(mvbash_priors(slab = "foo"))
+  expect_output(print(mvbash_priors(slab = "mix")), "lambda")
+  fm <- mvbash(Y, X, priors = mvbash_priors(slab = "mix"), n_iter = 200, burnin = 50, seed = 2)
+  expect_length(fm$draws$lambda, 150)
+  expect_true(all(fm$draws$lambda %in% seq(0, 1, length.out = 21)))
+  expect_output(print(fm), "posterior mean lambda")
+  g <- update(fm, n_iter = 20)
+  expect_length(g$draws$lambda, 170)
+  expect_error(update(fm, n_iter = 5, priors = mvbash_priors()), "slab")
+  fd <- mvbash(Y, X, priors = mvbash_priors(slab = "diag"), n_iter = 200, burnin = 50, seed = 2)
+  expect_true(all(fd$draws$lambda == fd$draws$lambda[1]))
+  pr <- mvbash:::slab_setup(mvbash:::resolve_priors(mvbash_priors(slab = "diag"), 3, 1), fd$suff)
+  expect_equal(pr$slab_cov, unname(fd$suff$YtY / 79))
+  fs <- mvbash(Y, X, n_iter = 200, burnin = 50, seed = 2)
+  expect_null(mvbash:::slab_setup(mvbash:::resolve_priors(mvbash_priors(), 3, 1), fs$suff)$slab_cov)
+  for (f in list(fm, fd)) expect_equal(dim(best_subset(f, predictors = 1:2)), c(2, 8))
+})
+
 test_that("thinning and the conditional sampler work", {
   set.seed(3)
   X <- matrix(rnorm(30 * 5), 30, 5)

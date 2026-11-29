@@ -9,6 +9,10 @@
 // with p(M) a truncated Binomial(pi_omega) (1) or w_|M| / choose(q, |M|) with
 // w ~ Dirichlet (2). gamma_j = 1(z_j != 0) and omega_j = z_j; the predictor
 // step draws z_j from all 2^q patterns at once (section 4.2b).
+// The slab (section 2c) is b_j ~ N(0, s2 U) with U = Sigma (slab = 0, the
+// paper), U = D = diag(S_Y) (1) or U = (1 - lambda) D + lambda S_Y (2), where
+// S_Y is the sample covariance of Y, fixed, and lambda has a uniform prior on
+// a grid. Everywhere below, Uinv / s2 is the prior precision of b_j.
 //
 // Every update works on sufficient statistics. The sampler keeps
 //   W = X'E = X'Y - X'X B   (p x q)
@@ -77,6 +81,9 @@ struct Data {
 };
 
 struct Priors {
+  int slab;           // 0 = sigma, 1 = diag, 2 = mix
+  arma::mat slab_cov; // S_Y (slab > 0)
+  arma::vec lambda_grid;
   int pattern;        // 0 = paper, 1 = independent, 2 = size
   double size_conc;   // Dirichlet concentration of the size weights (pattern = 2)
   double s2_a, s2_b, pa_a, pa_b, po_a, po_b, nu0;
@@ -88,6 +95,8 @@ struct State {
   arma::mat b, B, W, Sigma, Omega, omega;
   arma::vec alpha, gamma, d, chi, pi_gamma;
   double s2, pi_alpha, pi_omega;
+  double lambda;        // slab mixing weight (slab = 2)
+  arma::mat U, Uinv;    // slab covariance shape and its inverse (derived, not stored)
   arma::vec w;          // size weights (pattern = 2)
   arma::mat rb_sum;     // running sum of pattern probabilities, p x 2^q (pattern > 0)
   double rb_n;          // number of iterations in rb_sum
@@ -129,6 +138,11 @@ Priors read_priors(const Rcpp::List& L) {
   pr.nu0 = Rcpp::as<double>(L["Sigma_df"]);
   pr.Psi = Rcpp::as<arma::mat>(L["Sigma_scale"]);
   pr.pattern = L.containsElementNamed("pattern") ? Rcpp::as<int>(L["pattern"]) : 0;
+  pr.slab = L.containsElementNamed("slab") ? Rcpp::as<int>(L["slab"]) : 0;
+  if (pr.slab > 0) {
+    pr.slab_cov = Rcpp::as<arma::mat>(L["slab_cov"]);
+    pr.lambda_grid = Rcpp::as<arma::vec>(L["lambda_grid"]);
+  }
   pr.size_conc = L.containsElementNamed("size_conc") ? Rcpp::as<double>(L["size_conc"]) : 1.0;
   return pr;
 }
@@ -157,7 +171,27 @@ State read_state(const Rcpp::List& L) {
   }
   if (L.containsElementNamed("rb_sum")) s.rb_sum = Rcpp::as<arma::mat>(L["rb_sum"]);
   s.rb_n = L.containsElementNamed("rb_n") ? Rcpp::as<double>(L["rb_n"]) : 0.0;
+  s.lambda = L.containsElementNamed("lambda") ? Rcpp::as<double>(L["lambda"]) : 1.0;
   return s;
+}
+
+// Slab covariance shape U for slab = 1, 2 at mixing weight lambda.
+inline arma::mat slab_U(const Priors& pr, double lambda) {
+  arma::mat D = arma::diagmat(pr.slab_cov.diag());
+  if (pr.slab == 1) return D;
+  return (1.0 - lambda) * D + lambda * pr.slab_cov;
+}
+
+// Keep s.U and s.Uinv in sync with Sigma (slab = 0) or lambda (slab = 2).
+inline void set_slab(const Priors& pr, State& s) {
+  if (pr.slab == 0) {
+    s.U = s.Sigma;
+    s.Uinv = s.Omega;
+  } else {
+    s.U = slab_U(pr, s.lambda);
+    s.Uinv = arma::inv_sympd(0.5 * (s.U + s.U.t()));
+    s.Uinv = 0.5 * (s.Uinv + s.Uinv.t());
+  }
 }
 
 Rcpp::List write_state(const State& s) {
@@ -171,7 +205,7 @@ Rcpp::List write_state(const State& s) {
     Rcpp::Named("chi") = Rcpp::NumericVector(s.chi.begin(), s.chi.end()),
     Rcpp::Named("pi_gamma") = Rcpp::NumericVector(s.pi_gamma.begin(), s.pi_gamma.end()),
     Rcpp::Named("s2") = s.s2, Rcpp::Named("pi_alpha") = s.pi_alpha,
-    Rcpp::Named("pi_omega") = s.pi_omega,
+    Rcpp::Named("pi_omega") = s.pi_omega, Rcpp::Named("lambda") = s.lambda,
     Rcpp::Named("w") = Rcpp::NumericVector(s.w.begin(), s.w.end()),
     Rcpp::Named("rb_sum") = s.rb_sum, Rcpp::Named("rb_n") = s.rb_n);
 }
@@ -194,11 +228,11 @@ inline void set_row(const Data& d, State& s, arma::uword j, const arma::rowvec& 
 }
 
 // Section 4.1: full conditional of row j of b given z_j and everything else.
-//   P = x_j'x_j (Omega o z z') + Omega / s2,   h = z o (Omega r),
+//   P = x_j'x_j (Omega o z z') + Uinv / s2,   h = z o (Omega r),
 // with r = X_j' (Y - X_{-j} B_{-j}) = W_j' + x_j'x_j B_j'.
 inline void row_system(const Data& d, const State& s, arma::uword j, const arma::vec& z,
                        const arma::vec& Omr, Gauss& g) {
-  arma::mat P = d.dXtX[j] * (s.Omega % (z * z.t())) + s.Omega / s.s2;
+  arma::mat P = d.dXtX[j] * (s.Omega % (z * z.t())) + s.Uinv / s.s2;
   arma::vec h = z % Omr;
   gauss_prec(P, h, g);
 }
@@ -219,14 +253,14 @@ inline void group_system(const Data& d, const State& s, const arma::uvec& S,
     for (arma::uword c = 0; c < m; ++c) {
       arma::vec zc = ZS.row(c).t();
       arma::mat blk = GSS(a, c) * (s.Omega % (za * zc.t()));
-      if (a == c) blk += s.Omega / s.s2;
+      if (a == c) blk += s.Uinv / s.s2;
       P.submat(a * q, c * q, a * q + q - 1, c * q + q - 1) = blk;
     }
   }
   gauss_prec(P, h, g);
 }
 
-// Prior draw of one row of b: N(0, s2 Sigma) = N(0, (Omega/s2)^{-1}).
+// Prior draw of one row of b: N(0, s2 U) = N(0, (Uinv/s2)^{-1}).
 inline arma::vec prior_row(const arma::mat& Uprior) {
   arma::vec z = rnorm_vec(Uprior.n_rows);
   return arma::solve(arma::trimatu(Uprior), z);
@@ -298,12 +332,12 @@ void pattern_logprior(const State& s, const Priors& pr, PatternCache& pc) {
   }
 }
 
-// Slab covariance blocks V_MM = s2 Sigma_MM and their inverses.
+// Slab covariance blocks V_MM = s2 U_MM and their inverses.
 void pattern_slab(const State& s, PatternCache& pc) {
   for (int m = 1; m < pc.K; ++m) {
     const arma::uvec& M = pc.idx[m];
     pc.OmMM[m] = s.Omega.submat(M, M);
-    arma::mat V = s.s2 * s.Sigma.submat(M, M);
+    arma::mat V = s.s2 * s.U.submat(M, M);
     pc.VinvMM[m] = arma::inv_sympd(0.5 * (V + V.t()));
     pc.half_ldV[m] = 0.5 * arma::log_det_sympd(V);
   }
@@ -355,9 +389,9 @@ inline int draw_prior_pattern(const PatternCache& pc) {
 void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block,
                      const PatternCache& pc, bool accumulate) {
   const int q = d.q;
-  const double logdetOm = arma::log_det_sympd(s.Omega);
-  const double lml_zero_row = -0.5 * (logdetOm - q * std::log(s.s2));
-  arma::mat Uprior = arma::chol(s.Omega / s.s2);
+  const double logdetUinv = arma::log_det_sympd(s.Uinv);
+  const double lml_zero_row = -0.5 * (logdetUinv - q * std::log(s.s2));
+  arma::mat Uprior = arma::chol(s.Uinv / s.s2);
   Gauss g;
 
   // (alpha_g, b_S) for every non-singleton group (section 4.3).
@@ -528,31 +562,18 @@ inline arma::mat active_z(const Data& d, const State& s) {
 
 void update_s2(const Data& d, State& s, const Priors& pr) {
   double shape = pr.s2_a + 0.5 * d.p * d.q;
-  double rate = pr.s2_b + 0.5 * arma::accu((s.b * s.Omega) % s.b);
+  double rate = pr.s2_b + 0.5 * arma::accu((s.b * s.Uinv) % s.b);
   s.s2 = 1.0 / R::rgamma(shape, 1.0 / rate);
 }
 
 // Section 4.5b: (s2, b_inactive) as one block. The inactive cells of b do not
 // enter the likelihood, so integrating them out leaves b_{j,M} ~ N(0, s2 Sigma_MM)
-// for the active set M of each row:
-//   s2 | b_active ~ IG(a + |active|/2, b + 0.5 sum_j b_jM' Sigma_MM^{-1} b_jM).
+// for the active set M of each row (U = Sigma for the paper's slab):
+//   s2 | b_active ~ IG(a + |active|/2, b + 0.5 sum_j b_jM' U_MM^{-1} b_jM).
 // The inactive cells are then redrawn from their prior given the active ones,
-//   b_jI | b_jM ~ N(-Omega_II^{-1} Omega_IM b_jM, s2 Omega_II^{-1}).
-void update_s2_collapsed(const Data& d, State& s, const Priors& pr) {
-  const arma::mat Z = active_z(d, s);
-  double nact = 0.0, quad = 0.0;
-  for (int j = 0; j < d.p; ++j) {
-    arma::uvec M = arma::find(Z.row(j) != 0.0);
-    if (M.n_elem == 0) continue;
-    nact += M.n_elem;
-    arma::vec bM = s.b.row(j).t();
-    bM = bM.elem(M);
-    arma::mat U = arma::chol(arma::mat(s.Sigma.submat(M, M)));
-    arma::vec y = arma::solve(arma::trimatl(U.t()), bM);
-    quad += arma::dot(y, y);
-  }
-  s.s2 = 1.0 / R::rgamma(pr.s2_a + 0.5 * nact, 1.0 / (pr.s2_b + 0.5 * quad));
-  const arma::mat Uprior = arma::chol(s.Omega / s.s2);
+//   b_jI | b_jM ~ N(-Uinv_II^{-1} Uinv_IM b_jM, s2 Uinv_II^{-1}).
+void redraw_inactive_b(const Data& d, State& s, const arma::mat& Z) {
+  const arma::mat Uprior = arma::chol(s.Uinv / s.s2);
   for (int j = 0; j < d.p; ++j) {
     arma::uvec M = arma::find(Z.row(j) != 0.0);
     arma::uvec I = arma::find(Z.row(j) == 0.0);
@@ -562,8 +583,8 @@ void update_s2_collapsed(const Data& d, State& s, const Priors& pr) {
       continue;
     }
     arma::vec bj = s.b.row(j).t();
-    arma::mat OII = s.Omega.submat(I, I);
-    arma::vec mean = -arma::solve(OII, arma::mat(s.Omega.submat(I, M)) * bj.elem(M));
+    arma::mat OII = s.Uinv.submat(I, I);
+    arma::vec mean = -arma::solve(OII, arma::mat(s.Uinv.submat(I, M)) * bj.elem(M));
     arma::mat U = arma::chol(arma::mat(OII / s.s2));
     arma::vec bI = mean + arma::solve(arma::trimatu(U), rnorm_vec(I.n_elem));
     bj.elem(I) = bI;
@@ -571,12 +592,68 @@ void update_s2_collapsed(const Data& d, State& s, const Priors& pr) {
   }
 }
 
+void update_s2_collapsed(const Data& d, State& s, const Priors& pr) {
+  const arma::mat Z = active_z(d, s);
+  double nact = 0.0, quad = 0.0;
+  for (int j = 0; j < d.p; ++j) {
+    arma::uvec M = arma::find(Z.row(j) != 0.0);
+    if (M.n_elem == 0) continue;
+    nact += M.n_elem;
+    arma::vec bM = s.b.row(j).t();
+    bM = bM.elem(M);
+    arma::mat U = arma::chol(arma::mat(s.U.submat(M, M)));
+    arma::vec y = arma::solve(arma::trimatl(U.t()), bM);
+    quad += arma::dot(y, y);
+  }
+  s.s2 = 1.0 / R::rgamma(pr.s2_a + 0.5 * nact, 1.0 / (pr.s2_b + 0.5 * quad));
+  redraw_inactive_b(d, s, Z);
+}
+
+// Section 4.5c: lambda (slab = 2) on its grid, uniform prior. With `collapse`
+// only the active cells enter (b_jM ~ N(0, s2 U_MM(lambda))) and the inactive
+// cells are redrawn afterwards, as for s2; otherwise all rows of b enter.
+void update_lambda(const Data& d, State& s, const Priors& pr, bool collapse) {
+  const arma::mat Z = active_z(d, s);
+  const arma::uword G = pr.lambda_grid.n_elem;
+  arma::vec lp(G, arma::fill::zeros);
+  for (arma::uword g = 0; g < G; ++g) {
+    const arma::mat Ug = s.s2 * slab_U(pr, pr.lambda_grid[g]);
+    for (int j = 0; j < d.p; ++j) {
+      arma::uvec M = collapse ? arma::find(Z.row(j) != 0.0) : arma::regspace<arma::uvec>(0, d.q - 1);
+      if (M.n_elem == 0) continue;
+      arma::vec bM = s.b.row(j).t();
+      bM = bM.elem(M);
+      arma::mat L = arma::chol(arma::mat(Ug.submat(M, M)), "lower");
+      arma::vec y = arma::solve(arma::trimatl(L), bM);
+      lp[g] += -0.5 * arma::dot(y, y) - arma::accu(arma::log(L.diag()));
+    }
+  }
+  int pick = 0;
+  {
+    arma::vec pw = arma::exp(lp - lp.max());
+    pw /= arma::accu(pw);
+    const double u = R::unif_rand();
+    double cum = 0.0;
+    pick = static_cast<int>(G) - 1;
+    for (arma::uword g = 0; g < G; ++g) {
+      cum += pw[g];
+      if (u < cum) { pick = static_cast<int>(g); break; }
+    }
+  }
+  s.lambda = pr.lambda_grid[pick];
+  set_slab(pr, s);
+  if (collapse) redraw_inactive_b(d, s, Z);
+}
+
 // Sigma ~ IW(df, S) via Omega = Sigma^{-1} ~ Wishart(df, S^{-1}) (Bartlett).
 void update_Sigma(const Data& d, State& s, const Priors& pr) {
   const int q = d.q;
-  arma::mat S = pr.Psi + resid_crossprod(d, s) + (s.b.t() * s.b) / s.s2;
+  // With slab = 0 the prior of b involves Sigma (section 4.6); otherwise the
+  // update uses the likelihood only (section 4.6b).
+  arma::mat S = pr.Psi + resid_crossprod(d, s);
+  if (pr.slab == 0) S += (s.b.t() * s.b) / s.s2;
   S = 0.5 * (S + S.t());
-  const double df = pr.nu0 + d.n + d.p;
+  const double df = pr.nu0 + d.n + (pr.slab == 0 ? d.p : 0);
   arma::mat L = arma::chol(arma::inv_sympd(S), "lower");
   arma::mat A(q, q, arma::fill::zeros);
   for (int i = 0; i < q; ++i) A(i, i) = std::sqrt(R::rchisq(df - i));
@@ -587,6 +664,7 @@ void update_Sigma(const Data& d, State& s, const Priors& pr) {
   s.Omega = 0.5 * (s.Omega + s.Omega.t());
   s.Sigma = arma::inv_sympd(s.Omega);
   s.Sigma = 0.5 * (s.Sigma + s.Sigma.t());
+  set_slab(pr, s);
 }
 
 void update_pi_alpha(const Data& d, State& s, const Priors& pr) {
@@ -761,6 +839,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
   Data d = read_data(data);
   Priors pr = read_priors(priors);
   State s = read_state(state);
+  set_slab(pr, s);
   if (pr.pattern > 0 && sampler != 0) Rcpp::stop("Pattern priors need the collapsed sampler.");
   PatternCache pc;
   if (pr.pattern > 0) {
@@ -777,6 +856,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
   arma::mat alpha_out(n_keep, d.G), gamma_out(n_keep, d.p), d_out(n_keep, d.r);
   arma::vec s2_out(n_keep), pa_out(n_keep), po_out(n_keep), ll_out(n_keep);
   arma::mat size_out(n_keep, d.q);
+  arma::vec lambda_out(n_keep);
   int kept = 0;
   for (int it = 1; it <= n_iter; ++it) {
     const bool accumulate = pr.pattern > 0 && it > burnin;
@@ -788,6 +868,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
     else conditional_block(d, s, pr);
     if (accumulate) s.rb_n += 1.0;
     if (collapse & 1) update_s2_collapsed(d, s, pr); else update_s2(d, s, pr);
+    if (pr.slab == 2) update_lambda(d, s, pr, (collapse & 1) != 0);
     update_Sigma(d, s, pr);
     update_pi_alpha(d, s, pr);
     if (pr.pattern > 0) {
@@ -811,6 +892,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
       pa_out[kept] = s.pi_alpha;
       po_out[kept] = s.pi_omega;
       size_out.row(kept) = size_prob(s, pr, d.q);
+      lambda_out[kept] = s.lambda;
       ll_out[kept] = loglik(d, s);
       ++kept;
     }
@@ -825,7 +907,8 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
     Rcpp::Named("alpha") = alpha_out, Rcpp::Named("gamma") = gamma_out,
     Rcpp::Named("d") = d_out, Rcpp::Named("s2") = s2_out,
     Rcpp::Named("pi_alpha") = pa_out, Rcpp::Named("pi_omega") = po_out,
-    Rcpp::Named("size_prob") = size_out, Rcpp::Named("loglik") = ll_out);
+    Rcpp::Named("size_prob") = size_out, Rcpp::Named("lambda") = lambda_out,
+    Rcpp::Named("loglik") = ll_out);
   if (store_b) draws["b"] = b_out;
   return Rcpp::List::create(Rcpp::Named("draws") = draws,
                             Rcpp::Named("state") = write_state(s));
@@ -838,6 +921,8 @@ double block_lml_cpp(const Rcpp::List& data, const Rcpp::List& state, arma::uvec
                      const arma::mat& ZS) {
   Data d = read_data(data);
   State s = read_state(state);
+  s.U = s.Sigma;  // the paper's slab
+  s.Uinv = s.Omega;
   arma::uvec S = S1 - 1;
   Gauss g;
   group_system(d, s, S, ZS, g);
@@ -850,6 +935,8 @@ double block_lml_cpp(const Rcpp::List& data, const Rcpp::List& state, arma::uvec
 arma::vec pattern_lml_cpp(const Rcpp::List& data, const Rcpp::List& state, int j1) {
   Data d = read_data(data);
   State s = read_state(state);
+  s.U = s.Sigma;  // the paper's slab
+  s.Uinv = s.Omega;
   PatternCache pc;
   init_pattern_cache(d.q, pc);
   pattern_slab(s, pc);

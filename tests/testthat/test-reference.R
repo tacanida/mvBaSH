@@ -113,3 +113,55 @@ test_that("Rao-Blackwellised pattern probabilities agree with pattern frequencie
   fr <- mvbash:::pattern_freq(mvbash:::pattern_codes(N, 1:7, 7, 3), 3)
   expect_lt(max(0.5 * rowSums(abs(rb - fr))), 0.05)
 })
+
+# Slab options (section 2c).
+slab_problem <- function(slab, pattern) {
+  sp <- small_problem()
+  pri <- mvbash_priors(pattern = pattern, slab = slab)
+  sp$pr <- mvbash:::slab_setup(mvbash:::resolve_priors(pri, 3, 2), sp$dat)
+  sp
+}
+
+for (sl in c("diag", "mix")) for (pat in c("paper", "size")) for (cl in c(0L, 1L, 3L)) {
+  for (mb in c(400L, 4L)) {
+    test_that(sprintf("C++ sweep equals R reference (slab = %s, pattern = %s, collapse = %d, max_block = %d)",
+                      sl, pat, cl, mb), {
+      sp <- slab_problem(sl, pat)
+      dat <- sp$dat
+      pr <- sp$pr
+      st <- mixed_state(dat, pr)
+      st$lambda <- 0.35
+      for (rep in 1:6) {
+        set.seed(300 + rep)
+        oc <- cpp_sweeps(dat, st, pr, "collapsed", max_block = mb, collapse = cl)$state
+        set.seed(300 + rep)
+        orf <- mvbash:::ref_sweep(dat$X, dat$Y, dat$AMAT, dat$group0, st, pr, "collapsed", mb,
+                                  collapse = cl)
+        for (nm in names(orf)) {
+          expect_equal(as.numeric(oc[[nm]]), as.numeric(orf[[nm]]), tolerance = 1e-8,
+                       label = paste(sl, pat, nm, "sweep", rep))
+        }
+        st <- oc
+      }
+      if (sl == "diag") expect_equal(st$lambda, 0.35)
+      expect_true(st$lambda %in% pr$lambda_grid || sl == "diag")
+    })
+  }
+}
+
+test_that("C++ sweep equals R reference for the conditional sampler with slab = mix", {
+  sp <- slab_problem("mix", "paper")
+  st <- mixed_state(sp$dat, sp$pr)
+  for (rep in 1:6) {
+    set.seed(400 + rep)
+    oc <- cpp_sweeps(sp$dat, st, sp$pr, "conditional", collapse = 3L)$state
+    set.seed(400 + rep)
+    orf <- mvbash:::ref_sweep(sp$dat$X, sp$dat$Y, sp$dat$AMAT, sp$dat$group0, st, sp$pr,
+                              "conditional", collapse = 3L)
+    for (nm in names(orf)) {
+      expect_equal(as.numeric(oc[[nm]]), as.numeric(orf[[nm]]), tolerance = 1e-8,
+                   label = paste("conditional mix", nm, "sweep", rep))
+    }
+    st <- oc
+  }
+})

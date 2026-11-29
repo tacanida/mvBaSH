@@ -31,6 +31,19 @@
     points when every causal SNP hits all q = 6 traits.
   * `"independent"` performed like `"paper"`.
   * Predictor-level selection was unchanged, and run time rose by about 35–40%.
+* **Slab options (`mvbash_priors(slab = )`).** The effect prior is
+  b ~ N(0, s²U):
+  * `"sigma"` (default): U = Σ, the paper.
+  * `"diag"`: U = diag(S_Y), the diagonal of the sample covariance of Y.
+  * `"mix"`: U = (1 − λ)·diag(S_Y) + λ·S_Y, with λ learned on a grid.
+  * With `"diag"` or `"mix"`, the update of Σ uses the likelihood only, and
+    λ is drawn with the inactive effects integrated out.
+  * In simulations (`legacy/sim/benchmark_slabs.md`) neither beat the
+    default. `"diag"` lost 3.9 points of exact subset recovery and `"mix"`
+    lost 1.7, even when the true effects were uncorrelated.
+  * `"mix"` helped only when effects were partially correlated, because a
+    single locus barely identifies λ. Both are offered as options; the
+    default is unchanged.
 * `fit$draws$size_prob` records the prior size distribution of an included
   predictor for every draw, under every model. `best_subset(method =
   "bayes_factor")` now divides by this fitted pattern prior.
