@@ -35,8 +35,10 @@ rhat_split <- function(x, chain) {
 #' MCMC convergence diagnostics
 #'
 #' Posterior mean, standard deviation, effective sample size (summed over
-#' chains) and split R-hat for the scalar parameters, the model size and the
-#' inclusion indicators of the top predictors. R-hat needs at least two chains
+#' chains) and split R-hat for the scalar parameters (see [plot_trace()];
+#' including the slab weight `lambda` for `slab = "mix"` and the size weights
+#' `w[k]` for `pattern = "size"`), the residual variances, the model size and
+#' the inclusion indicators of the top predictors. R-hat needs at least two chains
 #' or one chain long enough to split; values above about 1.01-1.05 suggest
 #' running longer.
 #'
@@ -52,7 +54,8 @@ rhat_split <- function(x, chain) {
 #' @export
 mcmc_diagnostics <- function(fit, predictors = NULL) {
   check_fit(fit)
-  tr <- trace_matrix(fit, c("s2", "pi_alpha", "pi_omega", "d", "loglik", "size", "Sigma"))
+  tr <- trace_matrix(fit, default_traces(fit, c(if (fit_pattern(fit) == "size") "size_weights",
+                                                 "Sigma")))
   if (is.null(predictors)) predictors <- names(utils::head(sort(pip(fit), decreasing = TRUE), 5))
   for (j in predictors) {
     tr <- cbind(tr, stats::setNames(data.frame(as.numeric(colSums(fit$draws$B[j, , ] != 0) > 0)),
@@ -74,11 +77,16 @@ mcmc_diagnostics <- function(fit, predictors = NULL) {
 #' Convert draws to a coda object
 #'
 #' @param fit An `mvbash` fit.
-#' @param which Scalar quantities to include (see [plot_trace()]).
+#' @param which Scalar quantities to include (see [plot_trace()]). `NULL`
+#'   (default) gives the quantities of [mcmc_diagnostics()] other than the
+#'   inclusion indicators.
 #' @return A `coda::mcmc.list` with one element per chain.
 #' @export
-as_mcmc <- function(fit, which = c("s2", "pi_alpha", "pi_omega", "d", "loglik", "size", "Sigma")) {
+as_mcmc <- function(fit, which = NULL) {
   check_fit(fit)
+  if (is.null(which)) {
+    which <- default_traces(fit, c(if (fit_pattern(fit) == "size") "size_weights", "Sigma"))
+  }
   if (!requireNamespace("coda", quietly = TRUE)) stop("Package 'coda' is required.", call. = FALSE)
   tr <- trace_matrix(fit, which)
   ch <- fit$draws$chain

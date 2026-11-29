@@ -4,15 +4,14 @@
 \alias{as_mcmc}
 \title{Convert draws to a coda object}
 \usage{
-as_mcmc(
-  fit,
-  which = c("s2", "pi_alpha", "pi_omega", "d", "loglik", "size", "Sigma")
-)
+as_mcmc(fit, which = NULL)
 }
 \arguments{
 \item{fit}{An \code{mvbash} fit.}
 
-\item{which}{Scalar quantities to include (see \code{\link[=plot_trace]{plot_trace()}}).}
+\item{which}{Scalar quantities to include (see \code{\link[=plot_trace]{plot_trace()}}). \code{NULL}
+(default) gives the quantities of \code{\link[=mcmc_diagnostics]{mcmc_diagnostics()}} other than the
+inclusion indicators.}
 }
 \value{
 A \code{coda::mcmc.list} with one element per chain.

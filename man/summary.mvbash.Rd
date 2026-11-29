@@ -19,7 +19,11 @@ An object of class \code{summary.mvbash}.
 \description{
 Selects predictors at BFDR level \code{alpha} and reports, for each, its group,
 PIP, trait-level PIPs and the traits with trait-level PIP of at least 0.5
-(the support of the posterior median), together with hyperparameter
-summaries. Use \code{\link[=best_subset]{best_subset()}} for the most probable trait subset of each
-selected predictor, or the permutation method of the paper.
+(the support of the posterior median; \code{-} if there are none), together with hyperparameter
+summaries. The hyperparameters follow the fitted model: for
+\code{pattern = "size"} the table gives the size weights \code{w[k]} and the mean
+trait share (\code{trait_share}) instead of \eqn{\pi^{(\omega)}}, and for
+\code{slab = "mix"} it includes \eqn{\lambda}. Use \code{\link[=best_subset]{best_subset()}} for the most
+probable trait subset of each selected predictor, or the permutation method
+of the paper.
 }

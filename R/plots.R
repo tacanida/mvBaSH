@@ -294,13 +294,23 @@ plot_group_pip <- function(fit, alpha = 0.05, main = "Group PIPs") {
 #' Traces of scalar parameters, one colour per chain.
 #'
 #' @param fit An `mvbash` fit.
-#' @param which Any of `"s2"`, `"pi_alpha"`, `"pi_omega"`, `"d"` (probit
-#'   coefficients), `"loglik"`, `"size"` (number of nonzero coefficients) and
-#'   `"Sigma"` (residual variances).
+#' @param which Any of
+#'   * `"s2"`, `"pi_alpha"`, `"d"` (probit coefficients) and `"loglik"`;
+#'   * `"pi_omega"`, labelled `trait_share` for `pattern = "size"`, where it is
+#'     the mean share of traits per included predictor, \eqn{\sum_k k w_k / q};
+#'   * `"size_weights"`: the size weights \eqn{w_k = P(|z| = k \mid z \ne 0)}
+#'     (`pattern = "size"` only);
+#'   * `"lambda"`: the slab mixing weight (`slab = "mix"` only);
+#'   * `"size"` (number of nonzero coefficients) and `"Sigma"` (residual
+#'     variances).
+#'
+#'   `NULL` (default) gives `"s2"`, `"pi_alpha"`, `"pi_omega"`, `"d"`,
+#'   `"loglik"` and `"size"`, plus `"lambda"` for `slab = "mix"`.
 #' @return Invisibly, `fit`.
 #' @export
-plot_trace <- function(fit, which = c("s2", "pi_alpha", "pi_omega", "d", "loglik", "size")) {
+plot_trace <- function(fit, which = NULL) {
   check_fit(fit)
+  if (is.null(which)) which <- default_traces(fit)
   tr <- trace_matrix(fit, which)
   ch <- fit$draws$chain
   k <- ncol(tr)
@@ -315,6 +325,23 @@ plot_trace <- function(fit, which = c("s2", "pi_alpha", "pi_omega", "d", "loglik
   invisible(fit)
 }
 
+# Pattern prior and slab of a fit (fits from version 2.0 have neither setting).
+fit_pattern <- function(fit) {
+  pat <- fit$settings$priors$pattern
+  if (is.null(pat)) "paper" else pat
+}
+
+fit_slab <- function(fit) {
+  sl <- fit$settings$priors$slab
+  if (is.null(sl)) "sigma" else sl
+}
+
+# Default scalar traces: lambda is added only where it is a parameter.
+default_traces <- function(fit, extra = NULL) {
+  c("s2", "pi_alpha", "pi_omega", if (fit_slab(fit) == "mix") "lambda", "d", "loglik", "size",
+    extra)
+}
+
 trace_matrix <- function(fit, which) {
   d <- fit$draws
   out <- list()
@@ -322,7 +349,19 @@ trace_matrix <- function(fit, which) {
     switch(w,
       s2 = out$s2 <- d$s2,
       pi_alpha = out$pi_alpha <- d$pi_alpha,
-      pi_omega = out$pi_omega <- d$pi_omega,
+      pi_omega = out[[if (fit_pattern(fit) == "size") "trait_share" else "pi_omega"]] <- d$pi_omega,
+      size_weights = {
+        if (fit_pattern(fit) != "size") {
+          stop("`size_weights` are parameters only of the \"size\" pattern prior.", call. = FALSE)
+        }
+        for (k in seq_len(ncol(d$size_prob))) out[[paste0("w[", k, "]")]] <- d$size_prob[, k]
+      },
+      lambda = {
+        if (fit_slab(fit) != "mix") {
+          stop("`lambda` is a parameter only of `slab = \"mix\"`.", call. = FALSE)
+        }
+        out$lambda <- d$lambda
+      },
       d = for (nm in colnames(d$d)) out[[nm]] <- d$d[, nm],
       loglik = out$loglik <- d$loglik,
       size = out$size <- apply(d$B != 0, 3, sum),

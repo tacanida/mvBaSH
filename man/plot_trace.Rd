@@ -4,14 +4,25 @@
 \alias{plot_trace}
 \title{MCMC trace plots}
 \usage{
-plot_trace(fit, which = c("s2", "pi_alpha", "pi_omega", "d", "loglik", "size"))
+plot_trace(fit, which = NULL)
 }
 \arguments{
 \item{fit}{An \code{mvbash} fit.}
 
-\item{which}{Any of \code{"s2"}, \code{"pi_alpha"}, \code{"pi_omega"}, \code{"d"} (probit
-coefficients), \code{"loglik"}, \code{"size"} (number of nonzero coefficients) and
-\code{"Sigma"} (residual variances).}
+\item{which}{Any of
+\itemize{
+\item \code{"s2"}, \code{"pi_alpha"}, \code{"d"} (probit coefficients) and \code{"loglik"};
+\item \code{"pi_omega"}, labelled \code{trait_share} for \code{pattern = "size"}, where it is
+the mean share of traits per included predictor, \eqn{\sum_k k w_k / q};
+\item \code{"size_weights"}: the size weights \eqn{w_k = P(|z| = k \mid z \ne 0)}
+(\code{pattern = "size"} only);
+\item \code{"lambda"}: the slab mixing weight (\code{slab = "mix"} only);
+\item \code{"size"} (number of nonzero coefficients) and \code{"Sigma"} (residual
+variances).
+}
+
+\code{NULL} (default) gives \code{"s2"}, \code{"pi_alpha"}, \code{"pi_omega"}, \code{"d"},
+\code{"loglik"} and \code{"size"}, plus \code{"lambda"} for \code{slab = "mix"}.}
 }
 \value{
 Invisibly, \code{fit}.

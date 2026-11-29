@@ -86,6 +86,21 @@ test_that("coef, trait_effects, predict and summary work", {
   s <- summary(f, alpha = 0.2)
   expect_s3_class(s, "summary.mvbash")
   expect_output(print(s), "Hyperparameters")
+  expect_true(all(nzchar(s$table$traits)))
+  hyp <- rownames(s$hyper)
+  if (mvbash:::fit_pattern(f) == "size") {
+    expect_true(all(c("trait_share", paste0("w[", 1:3, "]")) %in% hyp))
+    expect_false("pi_omega" %in% hyp)
+  } else {
+    expect_true("pi_omega" %in% hyp)
+  }
+  expect_false("lambda" %in% hyp)
+  # A fit from version 2.0 has no pattern, slab, size_prob or lambda.
+  old <- f
+  old$settings$priors[c("pattern", "slab")] <- NULL
+  old$draws[c("size_prob", "lambda")] <- NULL
+  expect_true("pi_omega" %in% rownames(summary(old)$hyper))
+  expect_true("pi_omega" %in% mcmc_diagnostics(old)$parameter)
   rc <- residual_cov(f)
   expect_equal(unname(diag(rc$correlation)), rep(1, 3))
 })

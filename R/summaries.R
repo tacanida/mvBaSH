@@ -270,7 +270,7 @@ print.mvbash <- function(x, ...) {
   cat(sprintf("  predictors selected at BFDR 0.05: %d", attr(thr, "n_selected")))
   top <- utils::head(sort(pp, decreasing = TRUE), 5)
   cat("\n  top PIPs:", paste(sprintf("%s %.3f", names(top), top), collapse = ", "), "\n")
-  pat <- if (is.null(st$priors$pattern)) "paper" else st$priors$pattern
+  pat <- fit_pattern(x)
   cat(sprintf("  posterior mean model size %.1f, s2 %.3g, pi_alpha %.3f, %s %.3f\n",
               mean(apply(d$B != 0, 3, sum)), mean(d$s2), mean(d$pi_alpha),
               if (pat == "size") "mean trait share" else "pi_omega", mean(d$pi_omega)))
@@ -278,7 +278,7 @@ print.mvbash <- function(x, ...) {
     cat(sprintf("  pattern prior \"%s\"; P(size = 1..q | included):", pat),
         sprintf("%.2f", colMeans(d$size_prob)), "\n")
   }
-  sl <- if (is.null(st$priors$slab)) "sigma" else st$priors$slab
+  sl <- fit_slab(x)
   if (sl != "sigma") {
     cat(sprintf("  slab \"%s\"%s\n", sl,
                 if (sl == "mix") sprintf(", posterior mean lambda %.2f", mean(d$lambda)) else ""))
@@ -290,9 +290,13 @@ print.mvbash <- function(x, ...) {
 #'
 #' Selects predictors at BFDR level `alpha` and reports, for each, its group,
 #' PIP, trait-level PIPs and the traits with trait-level PIP of at least 0.5
-#' (the support of the posterior median), together with hyperparameter
-#' summaries. Use [best_subset()] for the most probable trait subset of each
-#' selected predictor, or the permutation method of the paper.
+#' (the support of the posterior median; `-` if there are none), together with hyperparameter
+#' summaries. The hyperparameters follow the fitted model: for
+#' `pattern = "size"` the table gives the size weights `w[k]` and the mean
+#' trait share (`trait_share`) instead of \eqn{\pi^{(\omega)}}, and for
+#' `slab = "mix"` it includes \eqn{\lambda}. Use [best_subset()] for the most
+#' probable trait subset of each selected predictor, or the permutation method
+#' of the paper.
 #'
 #' @param object An `mvbash` fit.
 #' @param alpha BFDR level.
@@ -311,11 +315,11 @@ summary.mvbash <- function(object, alpha = 0.05, ...) {
     colnames(tpm) <- paste0("pip_", object$trait_names)
     tab <- cbind(tab, round(tpm, 3))
     tab$traits <- apply(tp[sel, , drop = FALSE] >= 0.5, 1,
-                        function(z) paste(object$trait_names[z], collapse = ","))
+                        function(z) if (any(z)) paste(object$trait_names[z], collapse = ",") else "-")
   }
-  d <- object$draws
-  hyp <- rbind(s2 = d$s2, pi_alpha = d$pi_alpha, pi_omega = d$pi_omega, t(d$d))
-  hyper <- t(apply(hyp, 1, function(x) c(mean = mean(x), stats::quantile(x, c(0.025, 0.975)))))
+  extra <- if (fit_pattern(object) == "size") "size_weights"
+  hyp <- trace_matrix(object, setdiff(default_traces(object, extra), c("loglik", "size")))
+  hyper <- t(apply(hyp, 2, function(x) c(mean = mean(x), stats::quantile(x, c(0.025, 0.975)))))
   structure(list(table = tab, alpha = alpha, threshold = as.numeric(thr),
                  bfdr = attr(thr, "bfdr"), hyper = hyper,
                  group_pip = group_pip(object), residual = residual_cov(object)$correlation,

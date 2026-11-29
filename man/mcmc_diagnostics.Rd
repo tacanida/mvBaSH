@@ -17,8 +17,10 @@ A data frame with one row per quantity.
 }
 \description{
 Posterior mean, standard deviation, effective sample size (summed over
-chains) and split R-hat for the scalar parameters, the model size and the
-inclusion indicators of the top predictors. R-hat needs at least two chains
+chains) and split R-hat for the scalar parameters (see \code{\link[=plot_trace]{plot_trace()}};
+including the slab weight \code{lambda} for \code{slab = "mix"} and the size weights
+\code{w[k]} for \code{pattern = "size"}), the residual variances, the model size and
+the inclusion indicators of the top predictors. R-hat needs at least two chains
 or one chain long enough to split; values above about 1.01-1.05 suggest
 running longer.
 }

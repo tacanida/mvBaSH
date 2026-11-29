@@ -88,6 +88,17 @@
     Jeffreys prior `s2 = c(0, 0)`, whose conditional is improper when no
     cell is active.
 
+## Summaries and diagnostics
+
+* `plot_trace()`, `mcmc_diagnostics()` and `as_mcmc()` follow the fitted
+  model. They include λ for `slab = "mix"`. For `pattern = "size"`, the
+  diagnostics include the size weights `w[k]`, and π(ω) is labelled
+  `trait_share`, its meaning there. `plot_trace(which = c("lambda",
+  "size_weights"))` plots them on request.
+* `summary()` reports the same hyperparameters, and marks a selected
+  predictor with no trait at trait-level PIP ≥ 0.5 by `-` instead of an empty
+  string.
+
 # mvbash 2.0.0
 
 The package was renamed from MBIVS to mvbash and rewritten. The original code
