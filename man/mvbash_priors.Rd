@@ -12,7 +12,7 @@ mvbash_priors(
   d_var = c(5, 5),
   Sigma_df = NULL,
   Sigma_scale = NULL,
-  pattern = c("size", "paper", "independent"),
+  pattern = c("size", "paper", "independent", "trait"),
   size_conc = 1,
   slab = c("sigma", "diag", "mix")
 )
@@ -27,7 +27,8 @@ of \eqn{s^2} depends on the scale of \code{X}: with \code{standardize = TRUE} in
 relative to the residual variance.}
 
 \item{pi_alpha, pi_omega}{Beta hyperparameters of \eqn{\pi^{(\alpha)}} and
-\eqn{\pi^{(\omega)}}.}
+\eqn{\pi^{(\omega)}}. For \code{pattern = "trait"}, \code{pi_omega} is the Beta
+prior of every trait rate \eqn{\pi_k}.}
 
 \item{d_mean, d_var}{Prior means and variances of the probit coefficients
 \eqn{(d_0, d_1)}. The paper sets the mean of \eqn{d_1} (\eqn{\mu_d}) to 0
@@ -39,7 +40,7 @@ predictors.}
 paper's choice \eqn{IW(q, I_q)}.}
 
 \item{pattern}{Prior on the trait pattern of a predictor: \code{"size"}
-(default), \code{"paper"} or \code{"independent"}; see Pattern priors.}
+(default), \code{"paper"}, \code{"independent"} or \code{"trait"}; see Pattern priors.}
 
 \item{size_conc}{Concentration \eqn{c} of the Dirichlet prior on the size
 weights (\code{pattern = "size"} only).}
@@ -72,7 +73,7 @@ annotation \eqn{A_{gj}} (equation 9 of the paper). Without annotations
 
 \code{pattern = "paper"} is the model above: a predictor is included when
 \eqn{\gamma_{gj} = 1} and at least one \eqn{\omega_{gj,k} = 1}. The other
-two choices, including the default \code{"size"}, put the prior on the trait
+choices, including the default \code{"size"}, put the prior on the trait
 pattern \eqn{z_{gj} \in \{0,1\}^q} of a predictor directly
 (\code{docs/derivations.md}, section 2b):
 \deqn{P(z_{gj} = 0) = 1 - \pi^{(\gamma)}_{gj}, \qquad
@@ -85,8 +86,23 @@ layer acts on inclusion. \code{p(M)} is
 \item \code{"size"}: \eqn{w_{|M|} / \binom{q}{|M|}} with
 \eqn{w \sim Dirichlet(c, \dots, c)}, \eqn{c} = \code{size_conc}. Patterns of
 the same size are equally likely, and the model learns how many traits
-causal predictors tend to act on.
+causal predictors tend to act on;
+\item \code{"trait"}: \eqn{\prod_k \pi_k^{z_k}(1-\pi_k)^{1-z_k} /
+  (1 - \prod_k (1-\pi_k))} with one rate per trait,
+\eqn{\pi_k \sim Beta(a_\omega, b_\omega)} (\code{pi_omega}). The model learns
+which traits causal predictors tend to act on. The zero truncation is
+removed by data augmentation, so the rates have exact Gibbs updates
+(\code{docs/derivations.md}, section 4.9c). Draws are in
+\code{fit$draws$pi_trait}.
 }
+
+\code{"trait"} gained 10 to 13 points of exact subset recovery over \code{"size"}
+in simulations where the traits differ in how often they are hit
+(\code{legacy/sim/benchmark_trait_rates.md}). It was neutral when they do not
+differ, and lost 8 points when subset sizes are uniform on 1..q, because a
+product of Bernoullis shrinks all-trait loci towards smaller subsets.
+The rates are only informative with more than a handful of causal
+predictors: with 5, their 95\% intervals were about 0.8 wide.
 
 \code{"size"} is the default. In simulations from the paper's heterogeneous
 designs (\code{legacy/sim/benchmark_patterns.md} in the source repository) it
@@ -98,7 +114,7 @@ all traits and \eqn{q} is large, \code{"paper"} or \code{"independent"} did bett
 gap, but lost about 3 points where sizes vary, so the default stays 1.
 Predictor-level selection was the same under all three.
 
-Both need the collapsed sampler. They are sampled according to
+All three need the collapsed sampler. They are sampled according to
 \code{pattern_update} in \code{\link[=mvbash]{mvbash()}}:
 \itemize{
 \item for \eqn{q \le 4}, by default, each \eqn{z_{gj}} is drawn from all
@@ -109,8 +125,8 @@ probabilities (\code{fit$pattern_rb}), which \code{\link[=best_subset]{best_subs
 }
 
 With \code{sampler = "conditional"}, the default \code{"size"} falls back to
-\code{"paper"} with a message, and an explicit \code{"size"} or \code{"independent"}
-stops with an error.
+\code{"paper"} with a message, and an explicit \code{"size"}, \code{"independent"} or
+\code{"trait"} stops with an error.
 }
 
 \section{Slab}{

@@ -20,7 +20,7 @@
 #' @section Pattern priors:
 #' `pattern = "paper"` is the model above: a predictor is included when
 #' \eqn{\gamma_{gj} = 1} and at least one \eqn{\omega_{gj,k} = 1}. The other
-#' two choices, including the default `"size"`, put the prior on the trait
+#' choices, including the default `"size"`, put the prior on the trait
 #' pattern \eqn{z_{gj} \in \{0,1\}^q} of a predictor directly
 #' (`docs/derivations.md`, section 2b):
 #' \deqn{P(z_{gj} = 0) = 1 - \pi^{(\gamma)}_{gj}, \qquad
@@ -32,7 +32,22 @@
 #' * `"size"`: \eqn{w_{|M|} / \binom{q}{|M|}} with
 #'   \eqn{w \sim Dirichlet(c, \dots, c)}, \eqn{c} = `size_conc`. Patterns of
 #'   the same size are equally likely, and the model learns how many traits
-#'   causal predictors tend to act on.
+#'   causal predictors tend to act on;
+#' * `"trait"`: \eqn{\prod_k \pi_k^{z_k}(1-\pi_k)^{1-z_k} /
+#'   (1 - \prod_k (1-\pi_k))} with one rate per trait,
+#'   \eqn{\pi_k \sim Beta(a_\omega, b_\omega)} (`pi_omega`). The model learns
+#'   which traits causal predictors tend to act on. The zero truncation is
+#'   removed by data augmentation, so the rates have exact Gibbs updates
+#'   (`docs/derivations.md`, section 4.9c). Draws are in
+#'   `fit$draws$pi_trait`.
+#'
+#' `"trait"` gained 10 to 13 points of exact subset recovery over `"size"`
+#' in simulations where the traits differ in how often they are hit
+#' (`legacy/sim/benchmark_trait_rates.md`). It was neutral when they do not
+#' differ, and lost 8 points when subset sizes are uniform on 1..q, because a
+#' product of Bernoullis shrinks all-trait loci towards smaller subsets.
+#' The rates are only informative with more than a handful of causal
+#' predictors: with 5, their 95% intervals were about 0.8 wide.
 #'
 #' `"size"` is the default. In simulations from the paper's heterogeneous
 #' designs (`legacy/sim/benchmark_patterns.md` in the source repository) it
@@ -44,7 +59,7 @@
 #' gap, but lost about 3 points where sizes vary, so the default stays 1.
 #' Predictor-level selection was the same under all three.
 #'
-#' Both need the collapsed sampler. They are sampled according to
+#' All three need the collapsed sampler. They are sampled according to
 #' `pattern_update` in [mvbash()]:
 #' * for \eqn{q \le 4}, by default, each \eqn{z_{gj}} is drawn from all
 #'   \eqn{2^q} patterns at once, and the fit keeps Rao-Blackwellised pattern
@@ -53,8 +68,8 @@
 #' * otherwise, one trait at a time, with no limit on \eqn{q}.
 #'
 #' With `sampler = "conditional"`, the default `"size"` falls back to
-#' `"paper"` with a message, and an explicit `"size"` or `"independent"`
-#' stops with an error.
+#' `"paper"` with a message, and an explicit `"size"`, `"independent"` or
+#' `"trait"` stops with an error.
 #'
 #' @section Slab:
 #' The prior of an effect row is \eqn{b_{gj} \sim N_q(0, s^2 U)}
@@ -91,9 +106,10 @@
 #'   [mvbash()], \eqn{s^2} is the prior variance of a standardized effect
 #'   relative to the residual variance.
 #' @param pi_alpha,pi_omega Beta hyperparameters of \eqn{\pi^{(\alpha)}} and
-#'   \eqn{\pi^{(\omega)}}.
+#'   \eqn{\pi^{(\omega)}}. For `pattern = "trait"`, `pi_omega` is the Beta
+#'   prior of every trait rate \eqn{\pi_k}.
 #' @param pattern Prior on the trait pattern of a predictor: `"size"`
-#'   (default), `"paper"` or `"independent"`; see Pattern priors.
+#'   (default), `"paper"`, `"independent"` or `"trait"`; see Pattern priors.
 #' @param slab Covariance shape of the effect prior: `"sigma"` (default),
 #'   `"diag"` or `"mix"`; see Slab.
 #' @param size_conc Concentration \eqn{c} of the Dirichlet prior on the size
@@ -113,7 +129,7 @@
 #' @export
 mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1),
                           d_mean = c(0, 0), d_var = c(5, 5), Sigma_df = NULL,
-                          Sigma_scale = NULL, pattern = c("size", "paper", "independent"),
+                          Sigma_scale = NULL, pattern = c("size", "paper", "independent", "trait"),
                           size_conc = 1, slab = c("sigma", "diag", "mix")) {
   slab <- match.arg(slab)
   pattern_explicit <- !missing(pattern)
@@ -158,11 +174,15 @@ print.mvbash_priors <- function(x, ...) {
   s2 <- if (all(x$s2 == 0)) "Jeffreys, p(s2) ~ 1/s2" else sprintf("IG(%g, %g)", x$s2[1], x$s2[2])
   cat("  s2        :", s2, "\n")
   cat(sprintf("  pi_alpha  : Beta(%g, %g)\n", x$pi_alpha[1], x$pi_alpha[2]))
-  pat <- if (is.null(x$pattern)) "paper" else x$pattern
+  pat <- if (is.null(x[["pattern"]])) "paper" else x[["pattern"]]
   cat("  pattern   :", switch(pat, paper = "paper (gamma x independent omega)",
                                independent = "independent omega given inclusion",
+                               trait = "one rate per trait given inclusion",
                                size = sprintf("size, w ~ Dirichlet(%g)", x$size_conc)), "\n")
-  if (pat != "size") cat(sprintf("  pi_omega  : Beta(%g, %g)\n", x$pi_omega[1], x$pi_omega[2]))
+  if (pat != "size") {
+    cat(sprintf("  %s: Beta(%g, %g)\n", if (pat == "trait") "pi_trait  " else "pi_omega  ",
+                x$pi_omega[1], x$pi_omega[2]))
+  }
   sl <- if (is.null(x$slab)) "sigma" else x$slab
   cat("  slab      :", switch(sl, sigma = "b ~ N(0, s2 Sigma)", diag = "b ~ N(0, s2 diag(S_Y))",
                              mix = "b ~ N(0, s2 [(1 - lambda) diag(S_Y) + lambda S_Y]), lambda on [0, 1]"),
@@ -209,6 +229,6 @@ slab_setup <- function(pr, dat) {
 }
 
 pattern_code <- function(priors) {
-  pat <- if (is.null(priors$pattern)) "paper" else priors$pattern
-  match(pat, c("paper", "independent", "size")) - 1L
+  pat <- if (is.null(priors[["pattern"]])) "paper" else priors[["pattern"]]
+  match(pat, c("paper", "independent", "size", "trait")) - 1L
 }

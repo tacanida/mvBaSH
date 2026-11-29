@@ -273,10 +273,15 @@ print.mvbash <- function(x, ...) {
   pat <- fit_pattern(x)
   cat(sprintf("  posterior mean model size %.1f, s2 %.3g, pi_alpha %.3f, %s %.3f\n",
               mean(apply(d$B != 0, 3, sum)), mean(d$s2), mean(d$pi_alpha),
-              if (pat == "size") "mean trait share" else "pi_omega", mean(d$pi_omega)))
+              switch(pat, size = "mean trait share", trait = "mean trait rate", "pi_omega"),
+              mean(d$pi_omega)))
   if (pat != "paper") {
     cat(sprintf("  pattern prior \"%s\"; P(size = 1..q | included):", pat),
         sprintf("%.2f", colMeans(d$size_prob)), "\n")
+  }
+  if (pat == "trait") {
+    cat("  trait rates:", paste(sprintf("%s %.2f", x$trait_names, colMeans(d$pi_trait)),
+                               collapse = ", "), "\n")
   }
   sl <- fit_slab(x)
   if (sl != "sigma") {
@@ -293,7 +298,8 @@ print.mvbash <- function(x, ...) {
 #' (the support of the posterior median; `-` if there are none), together with hyperparameter
 #' summaries. The hyperparameters follow the fitted model: for
 #' `pattern = "size"` the table gives the size weights `w[k]` and the mean
-#' trait share (`trait_share`) instead of \eqn{\pi^{(\omega)}}, and for
+#' trait share (`trait_share`) instead of \eqn{\pi^{(\omega)}}, for
+#' `pattern = "trait"` the trait rates `pi[trait]` and their mean, and for
 #' `slab = "mix"` it includes \eqn{\lambda}. Use [best_subset()] for the most
 #' probable trait subset of each selected predictor, or the permutation method
 #' of the paper.
@@ -317,7 +323,7 @@ summary.mvbash <- function(object, alpha = 0.05, ...) {
     tab$traits <- apply(tp[sel, , drop = FALSE] >= 0.5, 1,
                         function(z) if (any(z)) paste(object$trait_names[z], collapse = ",") else "-")
   }
-  extra <- if (fit_pattern(object) == "size") "size_weights"
+  extra <- pattern_extra(object)
   hyp <- trace_matrix(object, setdiff(default_traces(object, extra), c("loglik", "size")))
   hyper <- t(apply(hyp, 2, function(x) c(mean = mean(x), stats::quantile(x, c(0.025, 0.975)))))
   structure(list(table = tab, alpha = alpha, threshold = as.numeric(thr),

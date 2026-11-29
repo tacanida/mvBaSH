@@ -128,6 +128,35 @@ test_that("pattern priors fit, keep RB pattern probabilities and update them", {
   # The paper model's implied size distribution is a truncated binomial.
   po <- fp$draws$pi_omega[1]
   expect_equal(unname(fp$draws$size_prob[1, ]), dbinom(1:3, 3, po) / (1 - (1 - po)^3))
+  expect_null(fp$draws$pi_trait)
+})
+
+test_that("the trait-rate pattern prior fits, reports its rates and updates", {
+  set.seed(3)
+  X <- matrix(rnorm(100 * 6), 100, 6)
+  Y <- X[, 1:2] %*% matrix(c(1.5, 0, 0, 1.5, 0, 1.2), 2) + matrix(rnorm(300), 100, 3)
+  pr <- mvbash_priors(pattern = "trait")
+  expect_output(print(pr), "one rate per trait")
+  f <- mvbash(Y, X, priors = pr, n_iter = 300, burnin = 100, n_chains = 2, seed = 1)
+  expect_equal(dim(f$draws$pi_trait), c(400, 3))
+  expect_equal(colnames(f$draws$pi_trait), c("y1", "y2", "y3"))
+  expect_equal(f$draws$pi_omega, unname(rowMeans(f$draws$pi_trait)))
+  expect_equal(unname(f$draws$size_prob[5, ]),
+               mvbash:::ref_size_prob(3, NA, NA, 3, unname(f$draws$pi_trait[5, ])))
+  expect_equal(dim(f$pattern_rb), c(6, 8))
+  expect_output(print(f), "trait rates")
+  s <- summary(f)
+  expect_true(all(c("pi[y1]", "pi[y3]", "mean_trait_rate") %in% rownames(s$hyper)))
+  expect_true("pi[y2]" %in% mcmc_diagnostics(f)$parameter)
+  expect_no_error(plot_trace(f, c("pi_trait", "pi_omega")))
+  expect_error(plot_trace(mvbash(Y, X, n_iter = 20, burnin = 5), "pi_trait"), "trait")
+  expect_no_error(best_subset(f, predictors = 1:2, method = "bayes_factor"))
+  g <- update(f, n_iter = 50)
+  expect_equal(dim(g$draws$pi_trait), c(500, 3))
+  fs <- mvbash(Y, X, priors = pr, n_iter = 100, burnin = 50, pattern_update = "single")
+  expect_equal(dim(fs$draws$pi_trait), c(50, 3))
+  expect_error(mvbash(Y, X, priors = pr, sampler = "conditional", n_iter = 20, burnin = 5),
+               "collapsed")
 })
 
 test_that("slab options fit, record lambda and survive update()", {

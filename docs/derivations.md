@@ -74,7 +74,7 @@ replaces the prior on $(\gamma_j,\omega_{j\cdot})$ by the `"size"` pattern
 prior of §2b, with $c=1$; the default slab is the one above,
 $b_j\sim N(0,s^2\Sigma)$ (§2c).
 
-## 2b. Pattern priors (`mvbash_priors(pattern = "independent" | "size")`)
+## 2b. Pattern priors (`mvbash_priors(pattern = "independent" | "size" | "trait")`)
 
 `"size"` is the default. `"paper"` is the model of §2.
 
@@ -100,6 +100,14 @@ $\omega_{j\cdot}=0$ whenever $\gamma_j=0$. The pattern prior given inclusion is
 * **size:** $p(M)=w_{|M|}/\binom{q}{|M|}$ with
   $w\sim Dirichlet(c,\dots,c)$ over the sizes $1..q$. Patterns of the same
   size are equally likely, and the size distribution is learned.
+* **trait:** one rate per trait,
+  $p(M)=\prod_k\pi_k^{z_k}(1-\pi_k)^{1-z_k}\big/\{1-\prod_k(1-\pi_k)\}$ with
+  $\pi_k\overset{iid}\sim Beta(a_\omega,b_\omega)$. This is **independent**
+  with $\pi_\omega$ replaced by a vector. The model learns which traits
+  causal predictors act on; patterns are not exchangeable across traits, and
+  the size distribution is the zero-truncated Poisson-binomial of the rates.
+  The zero truncation makes the rates non-conjugate; §4.9c removes it by data
+  augmentation.
 
 There are two consequences:
 
@@ -325,7 +333,11 @@ sampler, needs no pattern cache, and works for any $q$.
 Patterns of predictors in excluded groups are drawn from $p(M)$ without
 enumeration: first the size, from $P(|z|=k\mid z\ne\emptyset)$ with one
 uniform, then a uniformly random subset of that size, with one uniform per
-trait. No Rao–Blackwellised probabilities are kept, so `best_subset()` uses
+trait. For **trait** the draw goes trait by trait with one uniform each.
+Until a trait is in, trait $k$ is in with probability
+$\pi_k/\{1-\prod_{l\ge k}(1-\pi_l)\}$ (the probability that it is in given
+that traits $k..q$ are not all out); after that with probability $\pi_k$.
+The product of these factors is $p(M)$. No Rao–Blackwellised probabilities are kept, so `best_subset()` uses
 pattern frequencies.
 
 `pattern_update = "auto"` (the default) uses §4.2b for $q\le4$ and §4.2c
@@ -535,6 +547,28 @@ flag):
    * *size:* $w\sim Dirichlet(c+n_1,\dots,c+n_q)$, where $n_k$ is the
      number of included patterns of size $k$. `pi_omega` then records
      $\sum_kk\,w_k/q$, the mean share of traits per included predictor.
+   * *trait:* data augmentation, with no Metropolis–Hastings step. Read each
+     included pattern $z_j$ as the first non-empty draw in a sequence of
+     independent product-Bernoulli($\pi$) draws, and let $R_j$ be the number
+     of empty draws before it. With $P_0=\prod_k(1-\pi_k)$,
+     $$p(z_j,R_j\mid\pi)=P_0^{R_j}\prod_k\pi_k^{z_{jk}}(1-\pi_k)^{1-z_{jk}},$$
+     and summing over $R_j\ge0$ gives back $p(z_j\mid\pi)$, the zero-truncated
+     product, because $\sum_rP_0^r=1/(1-P_0)$. So $R_j\mid\pi\sim Geometric(1-P_0)$,
+     independent of $z_j$. Its sum is
+     $R=\sum_{j\in\mathcal I}R_j\sim NegBin(|\mathcal I|,\,1-P_0)$.
+     Each empty draw adds one zero to every trait, so
+     $P_0^{R}=\prod_k(1-\pi_k)^R$, and given $R$ the rates are independent and
+     conjugate:
+     $$\pi_k\mid R,z\sim Beta\!\left(a_\omega+n_{1k},\ b_\omega+|\mathcal I|-n_{1k}+R\right),$$
+     with $n_{1k}$ the number of included predictors acting on trait $k$. The
+     sampler alternates $R\mid\pi$ and $\pi\mid R$ five times per sweep (they
+     cost $O(q)$). Both are exact conditional draws, so the pair is a Gibbs
+     block for $\pi$ with $R$ discarded. Mixing slows only when $P_0$ is
+     close to 1 (all rates small), because then $R$ is large and the latent
+     zeros dominate the counts. `pi_omega` records the mean rate, and the
+     rates are stored in `draws$pi_trait`. The size probabilities in
+     `draws$size_prob` are the zero-truncated Poisson-binomial, by the usual
+     $O(q^2)$ recursion.
 3. **Excluded groups.** For $\alpha_{g(j)}=0$, redraw $\xi_j\sim N(\mathbf A_jd,1)$,
    $\gamma_j=1(\xi_j>0)$, and $z_j\sim p(M)$ if $\gamma_j=1$.
 
@@ -658,6 +692,16 @@ about 35% at q = 4 but 2.7× at q = 6 (`legacy/sim/benchmark_pattern_update.md`)
      with the pattern priors, the collapse options, the large-group fallback
      and the conditional sampler.
    * Geweke tests (with a fixed $S_Y$) pass for both slabs.
+8. **Trait rates (`pattern = "trait"`).**
+   * The C++ and R reference sweeps agree, for joint and single-trait
+     updates, crossed with the collapse options, slab and large-group
+     fallback. The reference draws $R$ and $\pi$ with `stats::rnbinom()` and
+     `stats::rbeta()` in the C++ order.
+   * The direct prior draw of §4.2c matches $p(M\mid z\ne0)$ (40000
+     draws), and the size probabilities match the enumerated pattern prior.
+   * Geweke tests pass for joint updates and for single-trait updates with
+     the large-group fallback. Their test functions include $\pi_1$, $\pi_2$
+     and the per-trait counts $\sum_j\omega_{j1}$, $\sum_j\omega_{j2}$.
 
 ## 7. Sensitivity to the $s^2$ prior
 

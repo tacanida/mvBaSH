@@ -25,7 +25,14 @@ ref_draw <- function(g) g$mean + backsolve(g$U, stats::rnorm(nrow(g$U)))
 ref_bits <- function(m, q) as.numeric(bitwAnd(m, 2^(seq_len(q) - 1)) > 0)
 
 # log p(M | z != 0) for the non-empty patterns M = 1..2^q - 1 (section 2b).
-ref_pattern_logprior <- function(pattern, pi_omega, w, q) {
+ref_pattern_logprior <- function(pattern, pi_omega, w, q, pt = NULL) {
+  if (pattern == 3) {
+    lz <- log(1 - prod(1 - pt))
+    return(vapply(seq_len(2^q - 1), function(m) {
+      z <- ref_bits(m, q)
+      sum(z * log(pt) + (1 - z) * log1p(-pt)) - lz
+    }, numeric(1)))
+  }
   k <- vapply(seq_len(2^q - 1), function(m) sum(ref_bits(m, q)), numeric(1))
   if (pattern == 1) {
     k * log(pi_omega) + (q - k) * log1p(-pi_omega) - log(1 - (1 - pi_omega)^q)
@@ -35,15 +42,30 @@ ref_pattern_logprior <- function(pattern, pi_omega, w, q) {
 }
 
 # P(|z| = k | z != 0), k = 1..q.
-ref_size_prob <- function(pattern, pi_omega, w, q) {
+ref_size_prob <- function(pattern, pi_omega, w, q, pt = NULL) {
   if (pattern == 2) return(w)
+  if (pattern == 3) {
+    lp <- ref_pattern_logprior(3, NA, NA, q, pt)
+    k <- vapply(seq_len(2^q - 1), function(m) sum(ref_bits(m, q)), numeric(1))
+    return(vapply(seq_len(q), function(s) sum(exp(lp[k == s])), numeric(1)))
+  }
   k <- seq_len(q)
   exp(lchoose(q, k) + k * log(pi_omega) + (q - k) * log1p(-pi_omega) - log(1 - (1 - pi_omega)^q))
 }
 
 # A pattern from p(M | z != 0) without enumeration (section 4.2c): the size,
 # then a uniformly random subset, in the uniform order of the C++.
-ref_prior_pattern_direct <- function(pattern, pi_omega, w, q) {
+ref_prior_pattern_direct <- function(pattern, pi_omega, w, q, pt = NULL) {
+  if (pattern == 3) {
+    # Trait by trait: before the first trait is in, trait k is in with
+    # probability p_k / (1 - prod_{l >= k} (1 - p_l)).
+    z <- rep(0, q)
+    for (k in seq_len(q)) {
+      pk <- if (any(z == 1)) pt[k] else pt[k] / (1 - prod(1 - pt[k:q]))
+      if (stats::runif(1) < pk) z[k] <- 1
+    }
+    return(z)
+  }
   u <- stats::runif(1)
   k <- which(u < cumsum(ref_size_prob(pattern, pi_omega, w, q)))[1]
   if (is.na(k)) k <- q
@@ -133,9 +155,10 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   Ush <- if (slab == 0) Sig else slab_U(lambda)
   Uinv <- if (slab == 0) st$Omega else solve(Ush)
   w <- if (is.null(st$w)) rep(1 / q, q) else st$w
+  pt <- if (is.null(st$pi_trait)) rep(st$pi_omega, q) else st$pi_trait
   if (pattern > 0) {
     if (sampler != "collapsed") stop("Pattern priors need the collapsed sampler.")
-    lprior <- ref_pattern_logprior(pattern, st$pi_omega, w, q)
+    lprior <- ref_pattern_logprior(pattern, st$pi_omega, w, q, pt)
   }
 
   if (sampler == "collapsed") {
@@ -176,7 +199,7 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
         if (aj == 0) {
           gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
           om <- rep(0, q)
-          if (gamma[j] == 1) om <- ref_prior_pattern_direct(pattern, st$pi_omega, w, q)
+          if (gamma[j] == 1) om <- ref_prior_pattern_direct(pattern, st$pi_omega, w, q, pt)
         } else {
           pg <- st$pi_gamma[j]
           lpr <- function(z) {
@@ -390,6 +413,18 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
         la <- length(inc) * (log(1 - (1 - pi_omega)^q) - log(1 - (1 - prop)^q))
         if (lu < la) pi_omega <- prop
       }
+    } else if (pattern == 3) {
+      # Trait rates by data augmentation (section 4.9c), five (R, pi) cycles.
+      n1 <- colSums(omega[inc, , drop = FALSE])
+      for (it in 1:5) {
+        R <- 0
+        if (length(inc)) R <- stats::rnbinom(1, length(inc), max(1 - prod(1 - pt), 1e-12))
+        for (k in seq_len(q)) {
+          v <- stats::rbeta(1, pr$pi_omega[1] + n1[k], pr$pi_omega[2] + length(inc) - n1[k] + R)
+          pt[k] <- min(max(v, 1e-12), 1 - 1e-12)
+        }
+      }
+      pi_omega <- mean(pt)
     } else {
       cnt <- tabulate(rowSums(omega[inc, , drop = FALSE]), q)
       for (k in seq_len(q)) w[k] <- stats::rgamma(1, pr$size_conc + cnt[k], 1)
@@ -397,13 +432,13 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
       pi_omega <- sum(seq_len(q) * w) / q
     }
     # Predictors of excluded groups from their prior (section 4.9c).
-    lprior <- ref_pattern_logprior(pattern, pi_omega, w, q)
+    lprior <- ref_pattern_logprior(pattern, pi_omega, w, q, pt)
     for (j in which(alpha[group0 + 1L] == 0)) {
       chi[j] <- eta[j] + stats::rnorm(1)
       gamma[j] <- as.numeric(chi[j] > 0)
       omega[j, ] <- 0
       if (gamma[j] == 1) {
-        omega[j, ] <- if (one_trait) ref_prior_pattern_direct(pattern, pi_omega, w, q) else
+        omega[j, ] <- if (one_trait) ref_prior_pattern_direct(pattern, pi_omega, w, q, pt) else
           ref_bits(ref_categorical(c(0, exp(lprior))), q)
       }
     }
@@ -418,5 +453,5 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
 
   list(b = b, B = B, W = crossprod(X, Y - X %*% B), Sigma = Sigma, Omega = Om, omega = omega,
        alpha = alpha, gamma = gamma, d = d, chi = chi, pi_gamma = pi_gamma, s2 = s2,
-       pi_alpha = pi_alpha, pi_omega = pi_omega, lambda = lambda, w = w)
+       pi_alpha = pi_alpha, pi_omega = pi_omega, lambda = lambda, w = w, pi_trait = pt)
 }

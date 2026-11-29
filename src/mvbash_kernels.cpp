@@ -3,11 +3,12 @@
 // Model:  Y ~ MN(X B, I_n (x) Sigma),  B = Z o b,  z_jk = alpha_g gamma_j omega_jk,
 //         b_j ~ N_q(0, s2 Sigma),  Sigma ~ IW(nu0, Psi),  s2 ~ IG(a, b),
 //         alpha_g ~ Ber(pi_alpha), gamma_j ~ Ber(Phi(A_j' d)), omega_jk ~ Ber(pi_omega).
-// That is the paper's model (pattern = 0). The pattern models (pattern = 1, 2;
+// That is the paper's model (pattern = 0). The pattern models (pattern = 1, 2, 3;
 // docs/derivations.md section 2b) put the prior on the pattern z_j directly:
 //         P(z_j = 0) = 1 - pi_gamma_j,  P(z_j = M) = pi_gamma_j p(M)  (M != 0),
-// with p(M) a truncated Binomial(pi_omega) (1) or w_|M| / choose(q, |M|) with
-// w ~ Dirichlet (2). gamma_j = 1(z_j != 0) and omega_j = z_j; the predictor
+// with p(M) a truncated Binomial(pi_omega) (1), w_|M| / choose(q, |M|) with
+// w ~ Dirichlet (2), or a truncated product of Bernoulli(pi_k), one rate per
+// trait (3). gamma_j = 1(z_j != 0) and omega_j = z_j; the predictor
 // step draws z_j from all 2^q patterns at once (section 4.2b) or one trait at
 // a time (section 4.2c).
 // The slab (section 2c) is b_j ~ N(0, s2 U) with U = Sigma (slab = 0, the
@@ -85,7 +86,7 @@ struct Priors {
   int slab;           // 0 = sigma, 1 = diag, 2 = mix
   arma::mat slab_cov; // S_Y (slab > 0)
   arma::vec lambda_grid;
-  int pattern;        // 0 = paper, 1 = independent, 2 = size
+  int pattern;        // 0 = paper, 1 = independent, 2 = size, 3 = trait
   double size_conc;   // Dirichlet concentration of the size weights (pattern = 2)
   double s2_a, s2_b, pa_a, pa_b, po_a, po_b, nu0;
   arma::vec d_mean, d_var;
@@ -99,6 +100,7 @@ struct State {
   double lambda;        // slab mixing weight (slab = 2)
   arma::mat U, Uinv;    // slab covariance shape and its inverse (derived, not stored)
   arma::vec w;          // size weights (pattern = 2)
+  arma::vec pt;         // trait rates pi_k (pattern = 3)
   arma::mat rb_sum;     // running sum of pattern probabilities, p x 2^q (pattern > 0)
   double rb_n;          // number of iterations in rb_sum
 };
@@ -170,6 +172,11 @@ State read_state(const Rcpp::List& L) {
   } else {
     s.w = arma::vec(q, arma::fill::value(1.0 / q));
   }
+  if (L.containsElementNamed("pi_trait")) {
+    s.pt = Rcpp::as<arma::vec>(L["pi_trait"]);
+  } else {
+    s.pt = arma::vec(q, arma::fill::value(s.pi_omega));
+  }
   if (L.containsElementNamed("rb_sum")) s.rb_sum = Rcpp::as<arma::mat>(L["rb_sum"]);
   s.rb_n = L.containsElementNamed("rb_n") ? Rcpp::as<double>(L["rb_n"]) : 0.0;
   s.lambda = L.containsElementNamed("lambda") ? Rcpp::as<double>(L["lambda"]) : 1.0;
@@ -208,6 +215,7 @@ Rcpp::List write_state(const State& s) {
     Rcpp::Named("s2") = s.s2, Rcpp::Named("pi_alpha") = s.pi_alpha,
     Rcpp::Named("pi_omega") = s.pi_omega, Rcpp::Named("lambda") = s.lambda,
     Rcpp::Named("w") = Rcpp::NumericVector(s.w.begin(), s.w.end()),
+    Rcpp::Named("pi_trait") = Rcpp::NumericVector(s.pt.begin(), s.pt.end()),
     Rcpp::Named("rb_sum") = s.rb_sum, Rcpp::Named("rb_n") = s.rb_n);
 }
 
@@ -294,6 +302,22 @@ inline double log_nonempty(double p, int q) {
   return std::log(-std::expm1(q * std::log1p(-p)));
 }
 
+// log(1 - prod_k (1 - p_k)), the log probability that a product-Bernoulli
+// pattern with trait rates p is non-empty.
+inline double log_nonempty_trait(const arma::vec& p) {
+  double l0 = 0.0;
+  for (arma::uword k = 0; k < p.n_elem; ++k) l0 += std::log1p(-p[k]);
+  return std::log(-std::expm1(l0));
+}
+
+// log p(M | z != 0) of pattern z under the trait rates (pattern = 3):
+// sum_k z_k log p_k + (1 - z_k) log(1 - p_k) - log(1 - prod_k (1 - p_k)).
+inline double trait_logprior(const arma::vec& p, const arma::vec& z, double lz) {
+  double l = -lz;
+  for (arma::uword k = 0; k < p.n_elem; ++k) l += z[k] == 1.0 ? std::log(p[k]) : std::log1p(-p[k]);
+  return l;
+}
+
 // Per-sweep quantities shared by all predictors (Sigma, s2 and the pattern
 // prior are fixed during the selection block). Index m = 1..2^q - 1 is the
 // pattern with trait k in it when bit k of m is set.
@@ -323,6 +347,14 @@ void init_pattern_cache(int q, PatternCache& pc) {
 // log p(M | z != 0) of every non-empty pattern (section 2b).
 void pattern_logprior(const State& s, const Priors& pr, PatternCache& pc) {
   const int q = pc.q;
+  if (pr.pattern == 3) {
+    const double lz = log_nonempty_trait(s.pt);
+    for (int m = 1; m < pc.K; ++m) {
+      pc.logprior[m] = trait_logprior(s.pt, pattern_bits(m, q), lz);
+      pc.prior[m] = std::exp(pc.logprior[m]);
+    }
+    return;
+  }
   const double lz = pr.pattern == 1 ? log_nonempty(s.pi_omega, q) : 0.0;
   for (int m = 1; m < pc.K; ++m) {
     const int k = popcount(m);
@@ -387,8 +419,10 @@ inline int draw_prior_pattern(const PatternCache& pc) {
 // P(|z_j| = k | z_j != 0), k = 1..q (defined with the hyperparameter updates).
 arma::rowvec size_prob(const State& s, const Priors& pr, int q);
 
-// log p(M | z != 0) for any pattern of size k (cache-free, section 4.2c).
-inline double pattern_logprior_k(const State& s, const Priors& pr, int q, int k) {
+// log p(M | z != 0) for a non-empty pattern z of size k (cache-free, section 4.2c).
+inline double pattern_logprior_z(const State& s, const Priors& pr, int q, const arma::vec& z,
+                                 int k) {
+  if (pr.pattern == 3) return trait_logprior(s.pt, z, log_nonempty_trait(s.pt));
   if (pr.pattern == 1) {
     return k * std::log(s.pi_omega) + (q - k) * std::log1p(-s.pi_omega) -
            log_nonempty(s.pi_omega, q);
@@ -398,8 +432,25 @@ inline double pattern_logprior_k(const State& s, const Priors& pr, int q, int k)
 
 // A pattern from p(M | z != 0) without enumerating patterns (section 4.2c):
 // the size from P(|z| = k) with one uniform, then a uniformly random subset of
-// that size, one uniform per trait drawn.
+// that size, one uniform per trait drawn. For the trait rates (pattern = 3),
+// trait by trait with one uniform each: until the first trait is in, trait k
+// is in with probability p_k / (1 - prod_{l >= k} (1 - p_l)), and after that
+// with probability p_k.
 arma::vec draw_prior_pattern_direct(const State& s, const Priors& pr, int q) {
+  if (pr.pattern == 3) {
+    arma::vec z(q, arma::fill::zeros);
+    arma::vec tail0(q + 1, arma::fill::zeros);  // log prod_{l >= k} (1 - p_l)
+    for (int k = q - 1; k >= 0; --k) tail0[k] = tail0[k + 1] + std::log1p(-s.pt[k]);
+    bool any = false;
+    for (int k = 0; k < q; ++k) {
+      const double pk = any ? s.pt[k] : s.pt[k] / (-std::expm1(tail0[k]));
+      if (R::unif_rand() < pk) {
+        z[k] = 1.0;
+        any = true;
+      }
+    }
+    return z;
+  }
   const arma::rowvec sp = size_prob(s, pr, q);
   const double u = R::unif_rand();
   int k = q;
@@ -482,7 +533,7 @@ void collapsed_block(const Data& d, State& s, const Priors& pr, int max_block,
         const double l_ex = std::log1p(-s.pi_gamma[j]), l_in = std::log(s.pi_gamma[j]);
         auto lprior = [&](const arma::vec& z) {
           const int k = static_cast<int>(arma::accu(z));
-          return k == 0 ? l_ex : l_in + pattern_logprior_k(s, pr, q, k);
+          return k == 0 ? l_ex : l_in + pattern_logprior_z(s, pr, q, z, k);
         };
         auto lml = [&](const arma::vec& z) {
           if (arma::accu(z) == 0.0) return 0.0;
@@ -806,9 +857,35 @@ void update_probit(const Data& d, State& s, const Priors& pr, int mode) {
 //     Beta(a + n1, b + n0) x (1 - (1 - pi)^q)^(-n_inc);
 //     five independence Metropolis-Hastings steps with the Beta as proposal.
 //   size: w ~ Dirichlet(c + n_1, ..., c + n_q), n_k = included patterns of size k.
+//   trait: pi_k with the zero truncation removed by data augmentation. Each
+//     included pattern is the first non-empty one of a sequence of
+//     product-Bernoulli draws; the R_j empty draws before it are geometric, so
+//     R = sum_j R_j ~ NegBin(n_inc, 1 - prod_k (1 - pi_k)), and given R each
+//     pi_k ~ Beta(a + n1_k, b + n_inc - n1_k + R) independently. Both are exact
+//     Gibbs draws; five (R, pi) cycles per sweep, as they cost nothing.
 void update_pattern_hyper(const Data& d, State& s, const Priors& pr) {
   const int q = d.q;
-  if (pr.pattern == 1) {
+  if (pr.pattern == 3) {
+    double n_inc = 0.0;
+    arma::vec n1(q, arma::fill::zeros);
+    for (int j = 0; j < d.p; ++j) {
+      if (s.alpha[d.group[j]] * s.gamma[j] == 0.0) continue;
+      n_inc += 1.0;
+      n1 += s.omega.row(j).t();
+    }
+    for (int it = 0; it < 5; ++it) {
+      double R = 0.0;
+      if (n_inc > 0.0) {
+        const double pne = std::max(std::exp(log_nonempty_trait(s.pt)), 1e-12);
+        R = R::rnbinom(n_inc, pne);
+      }
+      for (int k = 0; k < q; ++k) {
+        double v = R::rbeta(pr.po_a + n1[k], pr.po_b + n_inc - n1[k] + R);
+        s.pt[k] = std::min(std::max(v, 1e-12), 1.0 - 1e-12);
+      }
+    }
+    s.pi_omega = arma::mean(s.pt);
+  } else if (pr.pattern == 1) {
     double n_inc = 0.0, n1 = 0.0;
     for (int j = 0; j < d.p; ++j) {
       if (s.alpha[d.group[j]] * s.gamma[j] == 0.0) continue;
@@ -861,6 +938,18 @@ void redraw_excluded(const Data& d, State& s, const Priors& pr, const PatternCac
 arma::rowvec size_prob(const State& s, const Priors& pr, int q) {
   arma::rowvec out(q);
   if (pr.pattern == 2) return s.w.t();
+  if (pr.pattern == 3) {
+    // Poisson-binomial size distribution, truncated at zero.
+    arma::vec f(q + 1, arma::fill::zeros);
+    f[0] = 1.0;
+    for (int k = 0; k < q; ++k) {
+      for (int m = k + 1; m >= 1; --m) f[m] = f[m] * (1.0 - s.pt[k]) + f[m - 1] * s.pt[k];
+      f[0] *= 1.0 - s.pt[k];
+    }
+    const double nz = 1.0 - f[0];
+    for (int k = 1; k <= q; ++k) out[k - 1] = f[k] / nz;
+    return out;
+  }
   const double lz = log_nonempty(s.pi_omega, q);
   for (int k = 1; k <= q; ++k) {
     out[k - 1] = std::exp(R::lchoose(q, k) + k * std::log(s.pi_omega) +
@@ -936,6 +1025,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
   arma::mat alpha_out(n_keep, d.G), gamma_out(n_keep, d.p), d_out(n_keep, d.r);
   arma::vec s2_out(n_keep), pa_out(n_keep), po_out(n_keep), ll_out(n_keep);
   arma::mat size_out(n_keep, d.q);
+  arma::mat pt_out(pr.pattern == 3 ? n_keep : 0, d.q);
   arma::vec lambda_out(n_keep);
   int kept = 0;
   for (int it = 1; it <= n_iter; ++it) {
@@ -972,6 +1062,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
       pa_out[kept] = s.pi_alpha;
       po_out[kept] = s.pi_omega;
       size_out.row(kept) = size_prob(s, pr, d.q);
+      if (pr.pattern == 3) pt_out.row(kept) = s.pt.t();
       lambda_out[kept] = s.lambda;
       ll_out[kept] = loglik(d, s);
       ++kept;
@@ -990,6 +1081,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
     Rcpp::Named("size_prob") = size_out, Rcpp::Named("lambda") = lambda_out,
     Rcpp::Named("loglik") = ll_out);
   if (store_b) draws["b"] = b_out;
+  if (pr.pattern == 3) draws["pi_trait"] = pt_out;
   return Rcpp::List::create(Rcpp::Named("draws") = draws,
                             Rcpp::Named("state") = write_state(s));
 }

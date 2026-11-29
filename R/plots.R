@@ -297,9 +297,11 @@ plot_group_pip <- function(fit, alpha = 0.05, main = "Group PIPs") {
 #' @param which Any of
 #'   * `"s2"`, `"pi_alpha"`, `"d"` (probit coefficients) and `"loglik"`;
 #'   * `"pi_omega"`, labelled `trait_share` for `pattern = "size"`, where it is
-#'     the mean share of traits per included predictor, \eqn{\sum_k k w_k / q};
+#'     the mean share of traits per included predictor, \eqn{\sum_k k w_k / q},
+#'     and `mean_trait_rate` for `pattern = "trait"`;
 #'   * `"size_weights"`: the size weights \eqn{w_k = P(|z| = k \mid z \ne 0)}
 #'     (`pattern = "size"` only);
+#'   * `"pi_trait"`: the trait rates \eqn{\pi_k} (`pattern = "trait"` only);
 #'   * `"lambda"`: the slab mixing weight (`slab = "mix"` only);
 #'   * `"size"` (number of nonzero coefficients) and `"Sigma"` (residual
 #'     variances).
@@ -327,13 +329,18 @@ plot_trace <- function(fit, which = NULL) {
 
 # Pattern prior and slab of a fit (fits from version 2.0 have neither setting).
 fit_pattern <- function(fit) {
-  pat <- fit$settings$priors$pattern
+  pat <- fit$settings$priors[["pattern"]]
   if (is.null(pat)) "paper" else pat
 }
 
 fit_slab <- function(fit) {
   sl <- fit$settings$priors$slab
   if (is.null(sl)) "sigma" else sl
+}
+
+# Pattern-prior parameters beyond pi_omega that diagnostics and summaries track.
+pattern_extra <- function(fit) {
+  switch(fit_pattern(fit), size = "size_weights", trait = "pi_trait", NULL)
 }
 
 # Default scalar traces: lambda is added only where it is a parameter.
@@ -349,7 +356,16 @@ trace_matrix <- function(fit, which) {
     switch(w,
       s2 = out$s2 <- d$s2,
       pi_alpha = out$pi_alpha <- d$pi_alpha,
-      pi_omega = out[[if (fit_pattern(fit) == "size") "trait_share" else "pi_omega"]] <- d$pi_omega,
+      pi_omega = out[[switch(fit_pattern(fit), size = "trait_share", trait = "mean_trait_rate",
+                             "pi_omega")]] <- d$pi_omega,
+      pi_trait = {
+        if (fit_pattern(fit) != "trait") {
+          stop("`pi_trait` are parameters only of the \"trait\" pattern prior.", call. = FALSE)
+        }
+        for (k in seq_len(ncol(d$pi_trait))) {
+          out[[paste0("pi[", fit$trait_names[k], "]")]] <- d$pi_trait[, k]
+        }
+      },
       size_weights = {
         if (fit_pattern(fit) != "size") {
           stop("`size_weights` are parameters only of the \"size\" pattern prior.", call. = FALSE)

@@ -54,8 +54,7 @@ rhat_split <- function(x, chain) {
 #' @export
 mcmc_diagnostics <- function(fit, predictors = NULL) {
   check_fit(fit)
-  tr <- trace_matrix(fit, default_traces(fit, c(if (fit_pattern(fit) == "size") "size_weights",
-                                                 "Sigma")))
+  tr <- trace_matrix(fit, default_traces(fit, c(pattern_extra(fit), "Sigma")))
   if (is.null(predictors)) predictors <- names(utils::head(sort(pip(fit), decreasing = TRUE), 5))
   for (j in predictors) {
     tr <- cbind(tr, stats::setNames(data.frame(as.numeric(colSums(fit$draws$B[j, , ] != 0) > 0)),
@@ -85,7 +84,7 @@ mcmc_diagnostics <- function(fit, predictors = NULL) {
 as_mcmc <- function(fit, which = NULL) {
   check_fit(fit)
   if (is.null(which)) {
-    which <- default_traces(fit, c(if (fit_pattern(fit) == "size") "size_weights", "Sigma"))
+    which <- default_traces(fit, c(pattern_extra(fit), "Sigma"))
   }
   if (!requireNamespace("coda", quietly = TRUE)) stop("Package 'coda' is required.", call. = FALSE)
   tr <- trace_matrix(fit, which)

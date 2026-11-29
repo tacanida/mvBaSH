@@ -47,6 +47,24 @@
   * Predictor-level selection was unchanged. With joint updates, run time
     rose by about 35% at q = 4 and 2.7× at q = 6, which led to the
     single-trait updates and `pattern_update = "auto"`.
+* **Trait-rate pattern prior (`mvbash_priors(pattern = "trait")`).**
+  * p(M) = ∏ π_k^{z_k} (1 − π_k)^{1 − z_k} / (1 − ∏ (1 − π_k)), with one rate
+    per trait and π_k ~ Beta(`pi_omega`). The model learns which traits
+    causal predictors act on.
+  * The zero truncation is removed by data augmentation: the number of
+    empty draws before each pattern is negative binomial, and the rates are
+    then conjugate Beta. Both updates are exact Gibbs draws, with no MH step
+    and no tuning (`docs/derivations.md` §4.9c).
+  * The rates are in `fit$draws$pi_trait`. `print()`, `summary()`,
+    `plot_trace(which = "pi_trait")`, `mcmc_diagnostics()` and
+    `best_subset(method = "bayes_factor")` use them.
+  * In simulations (`legacy/sim/benchmark_trait_rates.md`) exact subset
+    recovery against `"size"` was:
+    * +10 to +13 points when traits differ in how often they are hit;
+    * neutral with equal rates;
+    * −8 points when subset sizes are uniform on 1..q, because the prior
+      shrinks all-trait loci towards smaller subsets.
+  * Predictor-level selection was unchanged. `"size"` stays the default.
 * **Slab options (`mvbash_priors(slab = )`).** The effect prior is
   b ~ N(0, s²U):
   * `"sigma"` (default): U = Σ, the paper.
@@ -98,6 +116,9 @@
 * `summary()` reports the same hyperparameters, and marks a selected
   predictor with no trait at trait-level PIP ≥ 0.5 by `-` instead of an empty
   string.
+* The pattern prior of a fit is now looked up by its exact name. Before,
+  `priors$pattern` partially matched `pattern_explicit` when `pattern` was
+  missing (fits from version 2.0).
 
 # mvbash 2.0.0
 

@@ -13,9 +13,11 @@ plot_trace(fit, which = NULL)
 \itemize{
 \item \code{"s2"}, \code{"pi_alpha"}, \code{"d"} (probit coefficients) and \code{"loglik"};
 \item \code{"pi_omega"}, labelled \code{trait_share} for \code{pattern = "size"}, where it is
-the mean share of traits per included predictor, \eqn{\sum_k k w_k / q};
+the mean share of traits per included predictor, \eqn{\sum_k k w_k / q},
+and \code{mean_trait_rate} for \code{pattern = "trait"};
 \item \code{"size_weights"}: the size weights \eqn{w_k = P(|z| = k \mid z \ne 0)}
 (\code{pattern = "size"} only);
+\item \code{"pi_trait"}: the trait rates \eqn{\pi_k} (\code{pattern = "trait"} only);
 \item \code{"lambda"}: the slab mixing weight (\code{slab = "mix"} only);
 \item \code{"size"} (number of nonzero coefficients) and \code{"Sigma"} (residual
 variances).

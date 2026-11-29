@@ -55,7 +55,7 @@ pattern_problem <- function(pattern) {
   sp
 }
 
-for (pat in c("independent", "size")) for (cl in c(0L, 1L, 3L)) for (mb in c(400L, 4L)) {
+for (pat in c("independent", "size", "trait")) for (cl in c(0L, 1L, 3L)) for (mb in c(400L, 4L)) {
   test_that(sprintf("C++ sweep equals R reference (pattern = %s, collapse = %d, max_block = %d)",
                     pat, cl, mb), {
     sp <- pattern_problem(pat)
@@ -63,6 +63,7 @@ for (pat in c("independent", "size")) for (cl in c(0L, 1L, 3L)) for (mb in c(400
     pr <- sp$pr
     st <- mixed_state(dat, pr)
     st$w <- c(0.5, 0.3, 0.2)
+    st$pi_trait <- c(0.6, 0.15, 0.4)
     for (rep in 1:8) {
       set.seed(200 + rep)
       oc <- cpp_sweeps(dat, st, pr, "collapsed", max_block = mb, collapse = cl)$state
@@ -167,7 +168,7 @@ test_that("C++ sweep equals R reference for the conditional sampler with slab = 
 })
 
 # Single-trait pattern updates (section 4.2c).
-for (pat in c("independent", "size")) for (sl in c("sigma", "mix")) for (cl in c(0L, 3L)) {
+for (pat in c("independent", "size", "trait")) for (sl in c("sigma", "mix")) for (cl in c(0L, 3L)) {
   for (mb in c(400L, 4L)) {
     test_that(sprintf("C++ sweep equals R reference (single updates, %s, slab = %s, collapse = %d, max_block = %d)",
                       pat, sl, cl, mb), {
@@ -178,6 +179,7 @@ for (pat in c("independent", "size")) for (sl in c("sigma", "mix")) for (cl in c
       st <- mixed_state(dat, pr)
       st$omega[st$gamma == 0, ] <- 0
       st$w <- c(0.5, 0.3, 0.2)
+      st$pi_trait <- c(0.6, 0.15, 0.4)
       st$lambda <- 0.35
       for (rep in 1:6) {
         set.seed(500 + rep)
@@ -211,4 +213,19 @@ test_that("single and joint pattern updates target the same pattern posterior", 
   fs <- run("single", 6)
   fj <- run("joint", 7)
   expect_lt(max(0.5 * rowSums(abs(fs - fj))), 0.05)
+})
+
+# Trait rates (pattern = "trait"): the direct prior draw of section 4.2c and
+# the zero-truncated Poisson-binomial size distribution.
+test_that("trait-rate prior draws and size probabilities match p(M | z != 0)", {
+  pt <- c(0.7, 0.1, 0.25)
+  lp <- mvbash:::ref_pattern_logprior(3, NA, NA, 3, pt)
+  expect_equal(sum(exp(lp)), 1, tolerance = 1e-12)
+  set.seed(9)
+  codes <- replicate(40000, sum(mvbash:::ref_prior_pattern_direct(3, NA, NA, 3, pt) * c(1, 2, 4)))
+  expect_false(any(codes == 0))
+  freq <- tabulate(codes, 7) / length(codes)
+  expect_lt(max(abs(freq - exp(lp)) / sqrt(exp(lp) * (1 - exp(lp)) / length(codes))), 4)
+  sz <- vapply(1:7, function(m) sum(mvbash:::ref_bits(m, 3)), numeric(1))
+  expect_equal(mvbash:::ref_size_prob(3, NA, NA, 3, pt), as.numeric(tapply(exp(lp), sz, sum)))
 })
