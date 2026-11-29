@@ -21,13 +21,16 @@
 #'   few iterations from an empty start where the conditional sampler needed
 #'   tens to hundreds, and it gave 1.5-2 times the effective sample size per
 #'   iteration at about twice the cost per iteration (\eqn{O(q^3)} per
-#'   predictor-trait pair).
-#'   Groups with more than `max_block` effects (\eqn{m_g q}) fall back to the
-#'   conditional update of \eqn{\alpha_g}.
+#'   predictor-trait pair; these figures are for the paper's model in version
+#'   2.0). Groups with more than `max_block` effects (\eqn{m_g q}) fall back
+#'   to the conditional update of \eqn{\alpha_g}. It is the only sampler for
+#'   the pattern priors of [mvbash_priors()], including the default `"size"`;
+#'   see `pattern_update` for how their patterns are drawn.
 #' * `"conditional"` is the sampler of the paper's supplement: \eqn{b \mid Z}
 #'   row by row, then each indicator given \eqn{b} (Kuo and Mallick, 1998),
 #'   with the corrected full conditional of \eqn{b} (see the derivations
-#'   vignette).
+#'   vignette). It needs `pattern = "paper"`, to which the default prior falls
+#'   back with a message.
 #'
 #' Both samplers keep \eqn{X^\top(Y - XB)} up to date instead of recomputing
 #' \eqn{XB}, so after forming \eqn{X^\top X} the cost of an iteration does not
@@ -104,8 +107,14 @@
 #'     array of \eqn{B = Z \odot b}; \eqn{z_{jk} = 1} exactly when
 #'     \eqn{B_{jk} \ne 0}), `Sigma` (\eqn{q \times q \times S}), `alpha`
 #'     (\eqn{S \times G}), `gamma` (\eqn{S \times p}), `d` (probit
-#'     coefficients), `s2`, `pi_alpha`, `pi_omega`, `loglik`, `chain`, and `b`
-#'     if `store_b = TRUE`;
+#'     coefficients), `s2`, `pi_alpha`, `pi_omega` (for `pattern = "size"`,
+#'     the mean share of traits per included predictor), `size_prob`
+#'     (\eqn{S \times q}, the prior \eqn{P(|z_{gj}| = k \mid z_{gj} \ne 0)} of
+#'     each draw), `lambda` (the slab mixing weight; only meaningful for
+#'     `slab = "mix"`), `loglik`, `chain`, and `b` if `store_b = TRUE`;
+#'   * `pattern_rb`: Rao-Blackwellised pattern probabilities
+#'     (\eqn{p \times 2^q}, first column "none"), for pattern priors with
+#'     joint pattern updates; otherwise `NULL`;
 #'   * `state`: the final state of each chain (used by [update.mvbash()]);
 #'   * `predictor_names`, `trait_names`, `group`, `A`, `settings`, `scaling`,
 #'     and `data` (if `keep_data`).

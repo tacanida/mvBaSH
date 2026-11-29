@@ -7,7 +7,10 @@
 \description{
 The package fits mvBaSH (Canida et al., 2025), a multivariate spike-and-slab
 regression of \eqn{q} correlated traits on \eqn{p} grouped predictors
-(typically SNPs in LD blocks or annotated regions).
+(typically SNPs in LD blocks or annotated regions). By default the prior
+on each predictor's trait pattern is the \code{"size"} prior, which learns how
+many traits causal predictors act on; \code{mvbash_priors(pattern = "paper")}
+gives the paper's model.
 }
 \section{Main functions}{
 
@@ -18,10 +21,11 @@ rate of the \eqn{s^2} prior by Monte Carlo EM, as in the paper.
 \item \code{\link[=pip]{pip()}}, \code{\link[=trait_pip]{trait_pip()}}, \code{\link[=group_pip]{group_pip()}} and \code{\link[=bfdr]{bfdr()}} give posterior
 inclusion probabilities and Bayesian FDR selection; \code{\link[=coef.mvbash]{coef.mvbash()}} the
 posterior median estimator; \code{\link[=trait_effects]{trait_effects()}} interval summaries;
-\code{\link[=subset_pip]{subset_pip()}} and \code{\link[=best_subset]{best_subset()}} the subset PIP and Algorithm 1 of the
-paper.
+\code{\link[=subset_pip]{subset_pip()}} and \code{\link[=best_subset]{best_subset()}} subset PIPs and the trait subset of
+each selected predictor (posterior mode by default, or Algorithm 1 of the
+paper).
 \item \code{\link[=plot.mvbash]{plot.mvbash()}} and the \verb{plot_*()} functions draw PIPs, trait-level PIP
-heatmaps, effect forest plots, best-subset Z-scores, residual
+heatmaps, effect forest plots, best-subset scores, residual
 correlations, LD and MCMC traces; \code{\link[=mcmc_diagnostics]{mcmc_diagnostics()}} and \code{\link[=as_mcmc]{as_mcmc()}}
 give convergence checks.
 \item \code{\link[=simulate_mvbash]{simulate_mvbash()}} generates data from the simulation designs of the paper.

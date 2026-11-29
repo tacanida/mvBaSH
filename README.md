@@ -62,11 +62,13 @@ relative to the published supplement.
   * `mvbash_priors(pattern = "paper")` gives the paper's model.
 * **Sampler.**
   * s², π(ω) and the probit coefficients no longer condition on draws from
-    their own prior. They mix 3–90× faster, and repeated runs agree on the
-    best subset 96% of the time instead of 87%.
+    their own prior. The effective sample size of s² rose about 50-fold and
+    that of π(ω) about 12-fold, and repeated runs agree on the best subset
+    96% of the time instead of 87%.
   * For q ≤ 4, each SNP's trait pattern is drawn from all 2^q patterns at
-    once. For larger q it is updated one trait at a time, which keeps the
-    run time within about 1.5× of version 2.0's sampler.
+    once, and best subsets use Rao–Blackwellised pattern probabilities. For
+    larger q it is updated one trait at a time, which keeps the run time
+    within about 1.5× of the paper model's.
 
 ## What changed in version 2.0
 

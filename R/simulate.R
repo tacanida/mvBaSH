@@ -26,8 +26,8 @@
 #'   `0.00175` (\eqn{h^2 \approx 1\%}), `sigma2_Y = 10` (homogeneous) or 8
 #'   (heterogeneous) and `rho_Y = 0.66`.
 #' @param rho_within,rho_between,maf Genotype model parameters.
-#' @param eqtl_prob Probability that a non-causal and a causal predictor is
-#'   annotated (`A = 1`).
+#' @param eqtl_prob Probabilities that a non-causal and a causal predictor,
+#'   respectively, is annotated (`A = 1`).
 #' @param scenario Optional preset `"I"` to `"V"` from the paper; explicit
 #'   arguments override the preset.
 #' @param X Optional genotype matrix to use instead of simulating one (e.g.

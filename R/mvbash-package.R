@@ -2,7 +2,10 @@
 #'
 #' The package fits mvBaSH (Canida et al., 2025), a multivariate spike-and-slab
 #' regression of \eqn{q} correlated traits on \eqn{p} grouped predictors
-#' (typically SNPs in LD blocks or annotated regions).
+#' (typically SNPs in LD blocks or annotated regions). By default the prior
+#' on each predictor's trait pattern is the `"size"` prior, which learns how
+#' many traits causal predictors act on; `mvbash_priors(pattern = "paper")`
+#' gives the paper's model.
 #'
 #' @section Main functions:
 #' * [mvbash()] fits the model by Gibbs sampling; [update.mvbash()] continues the
@@ -11,10 +14,11 @@
 #' * [pip()], [trait_pip()], [group_pip()] and [bfdr()] give posterior
 #'   inclusion probabilities and Bayesian FDR selection; [coef.mvbash()] the
 #'   posterior median estimator; [trait_effects()] interval summaries;
-#'   [subset_pip()] and [best_subset()] the subset PIP and Algorithm 1 of the
-#'   paper.
+#'   [subset_pip()] and [best_subset()] subset PIPs and the trait subset of
+#'   each selected predictor (posterior mode by default, or Algorithm 1 of the
+#'   paper).
 #' * [plot.mvbash()] and the `plot_*()` functions draw PIPs, trait-level PIP
-#'   heatmaps, effect forest plots, best-subset Z-scores, residual
+#'   heatmaps, effect forest plots, best-subset scores, residual
 #'   correlations, LD and MCMC traces; [mcmc_diagnostics()] and [as_mcmc()]
 #'   give convergence checks.
 #' * [simulate_mvbash()] generates data from the simulation designs of the paper.

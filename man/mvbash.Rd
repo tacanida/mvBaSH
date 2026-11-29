@@ -122,8 +122,14 @@ An object of class \code{mvbash} with components
 array of \eqn{B = Z \odot b}; \eqn{z_{jk} = 1} exactly when
 \eqn{B_{jk} \ne 0}), \code{Sigma} (\eqn{q \times q \times S}), \code{alpha}
 (\eqn{S \times G}), \code{gamma} (\eqn{S \times p}), \code{d} (probit
-coefficients), \code{s2}, \code{pi_alpha}, \code{pi_omega}, \code{loglik}, \code{chain}, and \code{b}
-if \code{store_b = TRUE};
+coefficients), \code{s2}, \code{pi_alpha}, \code{pi_omega} (for \code{pattern = "size"},
+the mean share of traits per included predictor), \code{size_prob}
+(\eqn{S \times q}, the prior \eqn{P(|z_{gj}| = k \mid z_{gj} \ne 0)} of
+each draw), \code{lambda} (the slab mixing weight; only meaningful for
+\code{slab = "mix"}), \code{loglik}, \code{chain}, and \code{b} if \code{store_b = TRUE};
+\item \code{pattern_rb}: Rao-Blackwellised pattern probabilities
+(\eqn{p \times 2^q}, first column "none"), for pattern priors with
+joint pattern updates; otherwise \code{NULL};
 \item \code{state}: the final state of each chain (used by \code{\link[=update.mvbash]{update.mvbash()}});
 \item \code{predictor_names}, \code{trait_names}, \code{group}, \code{A}, \code{settings}, \code{scaling},
 and \code{data} (if \code{keep_data}).
@@ -152,13 +158,16 @@ near a value that fits. In our tests it found causal predictors within a
 few iterations from an empty start where the conditional sampler needed
 tens to hundreds, and it gave 1.5-2 times the effective sample size per
 iteration at about twice the cost per iteration (\eqn{O(q^3)} per
-predictor-trait pair).
-Groups with more than \code{max_block} effects (\eqn{m_g q}) fall back to the
-conditional update of \eqn{\alpha_g}.
+predictor-trait pair; these figures are for the paper's model in version
+2.0). Groups with more than \code{max_block} effects (\eqn{m_g q}) fall back
+to the conditional update of \eqn{\alpha_g}. It is the only sampler for
+the pattern priors of \code{\link[=mvbash_priors]{mvbash_priors()}}, including the default \code{"size"};
+see \code{pattern_update} for how their patterns are drawn.
 \item \code{"conditional"} is the sampler of the paper's supplement: \eqn{b \mid Z}
 row by row, then each indicator given \eqn{b} (Kuo and Mallick, 1998),
 with the corrected full conditional of \eqn{b} (see the derivations
-vignette).
+vignette). It needs \code{pattern = "paper"}, to which the default prior falls
+back with a message.
 }
 
 Both samplers keep \eqn{X^\top(Y - XB)} up to date instead of recomputing

@@ -291,8 +291,8 @@ print.mvbash <- function(x, ...) {
 #' Selects predictors at BFDR level `alpha` and reports, for each, its group,
 #' PIP, trait-level PIPs and the traits with trait-level PIP of at least 0.5
 #' (the support of the posterior median), together with hyperparameter
-#' summaries. Use [best_subset()] for the permutation-based response subset of
-#' the paper.
+#' summaries. Use [best_subset()] for the most probable trait subset of each
+#' selected predictor, or the permutation method of the paper.
 #'
 #' @param object An `mvbash` fit.
 #' @param alpha BFDR level.

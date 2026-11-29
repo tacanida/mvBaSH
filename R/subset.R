@@ -67,7 +67,8 @@ pattern_probs <- function(fit, J, estimator = c("auto", "rb", "freq"), N = NULL)
   estimator <- match.arg(estimator)
   if (estimator == "rb" && is.null(fit$pattern_rb)) {
     stop("This fit has no Rao-Blackwellised pattern probabilities; they need a pattern ",
-         "prior other than \"paper\" (see mvbash_priors()).", call. = FALSE)
+         "prior other than \"paper\" (see mvbash_priors()) and pattern_update = \"joint\".",
+         call. = FALSE)
   }
   if (estimator != "freq" && !is.null(fit$pattern_rb)) return(unname(fit$pattern_rb[J, , drop = FALSE]))
   if (is.null(N)) N <- cells_matrix(fit)
@@ -97,9 +98,10 @@ check_q <- function(q) {
 #' @param alpha BFDR level for the default predictors.
 #' @param type `"all"` (equation 12), `"exact"` or `"conditional"`.
 #' @param estimator `"rb"` uses the Rao-Blackwellised pattern probabilities of
-#'   a fit with a pattern prior (see [mvbash_priors()]), `"freq"` the pattern
-#'   frequencies of the stored draws; `"auto"` (default) uses `"rb"` when
-#'   available. The Rao-Blackwellised subset PIPs of single traits can then
+#'   a fit with a pattern prior (see [mvbash_priors()]) and joint pattern
+#'   updates (`pattern_update` in [mvbash()]; the default for \eqn{q \le 4}),
+#'   `"freq"` the pattern frequencies of the stored draws; `"auto"` (default)
+#'   uses `"rb"` when available. The Rao-Blackwellised subset PIPs of single traits can then
 #'   differ slightly (by Monte Carlo error) from [trait_pip()], which, like
 #'   [pip()], counts the stored draws.
 #' @return A matrix with one row per predictor and one column per non-empty

@@ -23,9 +23,10 @@ selected at BFDR \code{alpha} (the top 20 by PIP if none is selected).}
 \item{type}{\code{"all"} (equation 12), \code{"exact"} or \code{"conditional"}.}
 
 \item{estimator}{\code{"rb"} uses the Rao-Blackwellised pattern probabilities of
-a fit with a pattern prior (see \code{\link[=mvbash_priors]{mvbash_priors()}}), \code{"freq"} the pattern
-frequencies of the stored draws; \code{"auto"} (default) uses \code{"rb"} when
-available. The Rao-Blackwellised subset PIPs of single traits can then
+a fit with a pattern prior (see \code{\link[=mvbash_priors]{mvbash_priors()}}) and joint pattern
+updates (\code{pattern_update} in \code{\link[=mvbash]{mvbash()}}; the default for \eqn{q \le 4}),
+\code{"freq"} the pattern frequencies of the stored draws; \code{"auto"} (default)
+uses \code{"rb"} when available. The Rao-Blackwellised subset PIPs of single traits can then
 differ slightly (by Monte Carlo error) from \code{\link[=trait_pip]{trait_pip()}}, which, like
 \code{\link[=pip]{pip()}}, counts the stored draws.}
 }

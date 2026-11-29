@@ -1,7 +1,9 @@
 # mvBaSH Gibbs sampler: model, full conditionals and corrections
 
-This document records the model implemented in mvbash 2.0 and derives every
-full conditional of its two Gibbs samplers. It also lists where the
+This document records the model implemented in mvbash (version 2.0 and the
+development changes since: the pattern priors of §2b, the slab options of §2c
+and the collapsed hyperparameter steps) and derives every full conditional of
+its two Gibbs samplers. It also lists where the
 implementation differs from the published supplementary material ("Gibbs
 Sampler", section 1) and from the original code (MBIVS 1.0), and why. Section
 numbers in the code comments (`src/mvbash_kernels.cpp`, `R/reference.R`) refer
@@ -29,6 +31,8 @@ variable selection for multi-trait genetic fine mapping*, JRSS-C 74(2):331–351
 | $\pi^{(\alpha)},\pi^{(\gamma)}_j,\pi^{(\omega)}$ | `pi_alpha`, `pi_gamma`, `pi_omega` | | inclusion probabilities (shared, see §2) |
 | $d=(d_0,d_1)$, $\xi_j$, $A_j$ | `d`, `chi`, `A` | | probit coefficients, latent variables, annotation |
 | $s^2$ | `s2` (`bsigma` in 1.0) | | slab scale |
+| $U$, $\lambda$ | `U`, `lambda` | $q\times q$, scalar | slab shape ($U=\Sigma$ by default) and its mixing weight (§2c) |
+| $M$, $p(M)$, $w$ | `w` | pattern, $q$ | a non-empty trait pattern, its prior given inclusion, and the size weights (§2b) |
 | $\Sigma$, $\Omega=\Sigma^{-1}$ | `Sigma`, `Omega` | $q\times q$ | residual covariance and precision |
 | $E = Y - XB$, $W = X^\top E$ | `W` | $n\times q$, $p\times q$ | residuals and their cross-product with $X$ |
 | $R_S = X_S^\top(Y - X_{-S}B_{-S})$ | | $|S|\times q$ | partial residual cross-products of rows $S$ |
@@ -64,6 +68,11 @@ $\Psi=I_q$ as in [M]. $a_s=b_s=0$ gives the improper prior
 $p(s^2)\propto 1/s^2$ of version 1.0. [M] uses $IG(1,\nu)$ with $\nu$ chosen
 by Monte Carlo EM, which is available as `mcem_nu()`. See §7 for why this
 choice matters.
+
+This is the model of `mvbash_priors(pattern = "paper")`. The package default
+replaces the prior on $(\gamma_j,\omega_{j\cdot})$ by the `"size"` pattern
+prior of §2b, with $c=1$; the default slab is the one above,
+$b_j\sim N(0,s^2\Sigma)$ (§2c).
 
 ## 2b. Pattern priors (`mvbash_priors(pattern = "independent" | "size")`)
 
@@ -117,19 +126,26 @@ $$
 Here $S_Y=Y^\top Y/(n-1)$ is the sample covariance of the centred traits,
 computed once from the data, and $D=\mathrm{diag}(S_Y)$. For `"mix"`,
 $\lambda$ has a uniform prior on $\{0,0.05,\dots,1\}$. Using $S_Y$ is an
-empirical-Bayes choice. Its diagonal keeps $s^2$ on the scale of §2 (effect
-variance relative to trait variance), and it does not involve $\Sigma$. As a
-result:
+empirical-Bayes choice. Its diagonal keeps $s^2$ on roughly the scale of §2
+(effect variance relative to the trait variance, which is close to the
+residual variance when the region explains little of it), and it does not
+involve $\Sigma$. As a result:
 
 * everywhere in §4, the prior precision $\Omega/s^2$ of $b_j$ becomes
-  $U^{-1}/s^2$, and $\Sigma_{MM}$ in §4.5b becomes $U_{MM}$;
+  $U^{-1}/s^2$, $V=s^2\Sigma$ in §4.2b becomes $s^2U$, and $\Sigma_{MM}$ and
+  $\Omega$ in §4.5b become $U_{MM}$ and $U^{-1}$;
 * the prior of $b$ drops out of the $\Sigma$ update (§4.6b).
 
 In `legacy/sim/diagnose_subsets.md`, the right slab mattered as much as
-anything else, and in both directions. With an oracle, the diagonal slab
-lost 4–32 points of exact subset recovery when effects really were
-correlated like $\Sigma$, and gained 4–8 points when they were independent.
-`"mix"` learns where the data lie between the two.
+anything else, and in both directions. With an oracle (every other effect,
+$\Sigma$ and $s^2$ known), the diagonal slab lost 4–32 points of exact subset
+recovery when effects really were correlated like $\Sigma$, and gained 4–8
+points when they were independent. The fitted model did not reproduce that
+gain (`legacy/sim/benchmark_slabs.md`). `"diag"` lost 3.9 points pooled and
+`"mix"` 1.7, even with independent effects, and `"mix"` won only when effects
+were partially correlated. A single locus barely identifies $\lambda$: its
+posterior stayed close to the uniform prior. `"sigma"` therefore stays the
+default.
 
 ## 3. Joint posterior
 
@@ -201,7 +217,7 @@ $z_j=(1,0,1)$):
 
 The exact form was verified against finite-difference Hessians and gradients
 of the log full conditional (`tests/testthat/test-conditionals.R`). The Geweke
-test in §6 detects the [S1.2] version with $|z|>7$.
+test in §6 detects the [S1.2] version with $|z|>8$.
 
 **Version 1.0** sampled all rows at once, with mean
 $Z\odot[(X^\top X+s^{-2}I)^{-1}X^\top Y]$ and the block-diagonal [S1.2]
@@ -243,7 +259,7 @@ $\mathrm{vec}(Y)$ in the tests.
 ### 4.2b Joint pattern step (pattern priors)
 
 With $b_j$ integrated out, let $M$ be a pattern, $I$ its complement, and
-$V=s^2\Sigma$ the slab covariance. Integrating $b_{j,I}$ out of the prior
+$V=s^2\Sigma$ the slab covariance ($s^2U$ in general, §2c). Integrating $b_{j,I}$ out of the prior
 leaves $b_{j,M}\sim N(0,V_{MM})$, and the likelihood involves only
 $b_{j,M}$, through $b_{j,M}^\top h_M-\frac12c_j\,b_{j,M}^\top\Omega_{MM}b_{j,M}$
 with $h=\Omega r$. So
@@ -407,10 +423,10 @@ $$
 P(\lambda\mid\cdot)\propto\prod_j N\!\left(b_{j,M_j};\ 0,\ s^2U_{M_jM_j}(\lambda)\right),\qquad\lambda\in\Lambda.
 $$
 
-With `collapse_hyper = TRUE`, $M_j$ is the active set of row $j$. The
-inactive cells are integrated out, as for $s^2$ in §4.5b, and redrawn from
-$N(0,s^2U(\lambda))$ given the active ones afterwards. Otherwise
-$M_j=\{1..q\}$ for all rows. Either way, it is an exact draw from a
+When §4.5b is used (`collapse_hyper = TRUE` with a proper $s^2$ prior),
+$M_j$ is the active set of row $j$. The inactive cells are integrated out, as
+for $s^2$ in §4.5b, and redrawn from $N(0,s^2U(\lambda))$ given the active
+ones afterwards. Otherwise $M_j=\{1..q\}$ for all rows. Either way, it is an exact draw from a
 discrete conditional, using one uniform.
 
 ### 4.6 Residual covariance $\Sigma$
@@ -528,15 +544,23 @@ the new hyperparameters. Together they are one exact block update.
 
 ### 4.10 Sweep order and validity
 
-Both samplers run the selection block (below), then $s^2$, $\Sigma$,
-$\pi^{(\alpha)}$, $(\xi,d,\pi^{(\gamma)})$ and $\pi^{(\omega)}$. With
-`collapse_hyper = TRUE` (the default), §4.5b, §4.8b and §4.9b
-replace §4.5, §4.8 and §4.9. Each is an exact draw of a block of the joint
-posterior, so the sweep stays valid for either selection block. The
-pseudo-prior draws they refresh ($b$ with $z_{jk}=0$, $\gamma_j$ and
-$\omega_{jk}$ outside the likelihood) only enter later steps as proposals,
-through the $\alpha_g$ step and the conditional sampler's indicator steps.
-Those steps condition on whatever values the state holds, so they stay exact.
+Both samplers run the selection block (below), then $s^2$, $\lambda$ (for
+`slab = "mix"`, §4.5c), $\Sigma$, $\pi^{(\alpha)}$, and the probit and pattern
+hyperparameters:
+
+* **paper model:** $(\xi,d,\pi^{(\gamma)})$ (§4.8), then $\pi^{(\omega)}$
+  (§4.9). With `collapse_hyper = TRUE` (the default), §4.5b, §4.8b and §4.9b
+  replace §4.5, §4.8 and §4.9; the $s^2$ part only with a proper prior.
+* **pattern priors:** the probit step and the pattern hyperparameters of
+  §4.8c–4.9c, then the redraw of the predictors in excluded groups. §4.5b
+  replaces §4.5 under the same rule as above.
+
+Each is an exact draw of a block of the joint posterior, so the sweep stays
+valid for either selection block. The pseudo-prior draws they refresh ($b$
+with $z_{jk}=0$, $\gamma_j$ and $\omega_{jk}$ outside the likelihood) only
+enter later steps as proposals, through the $\alpha_g$ step and the
+conditional sampler's indicator steps. Those steps condition on whatever
+values the state holds, so they stay exact.
 
 * **Conditional sampler [KM].** The selection block is: $b_j$ for
   $j=1..p$ (§4.1); $\alpha_g$ for non-singleton groups, then every $\gamma_j$,
@@ -548,10 +572,15 @@ Those steps condition on whatever values the state holds, so they stay exact.
   from their conditionals with $b_j$ integrated out (§4.2), followed by $b_j$
   given everything (§4.1).
 
+  With a pattern prior, the predictor step draws $z_j$ instead, either from
+  all $2^q$ patterns at once (§4.2b) or one trait at a time (§4.2c), again
+  followed by $b_j$. `pattern_update = "auto"` picks §4.2b for $q\le4$.
+
   The predictor step is valid because the steps on $(\gamma_j,\omega_{j\cdot})$
-  form a Gibbs sampler on $p(\gamma_j,\omega_{j\cdot}\mid\cdot\setminus b_j)$.
-  Nothing in between conditions on $b_j$, and the step ends with an exact
-  draw of $b_j$. Each block therefore leaves the posterior invariant
+  (or $z_j$) form a Gibbs sampler on
+  $p(\gamma_j,\omega_{j\cdot}\mid\cdot\setminus b_j)$, or draw from it
+  exactly. Nothing in between conditions on $b_j$, and the step ends with an
+  exact draw of $b_j$. Each block therefore leaves the posterior invariant
   ([vDP], "marginalize, permute, trim").
 
 ## 5. Computation on sufficient statistics
@@ -570,7 +599,11 @@ $W$ is recomputed from scratch every `refresh` iterations to remove floating
 point drift. Version 1.0 recomputed $X(Z\odot b)$, at $O(npq)$, for every
 indicator, which is $O(np^2q^2)$ per iteration for $\omega$ alone.
 
-Measured per-iteration times (`legacy/sim/benchmark_speed.R`):
+Measured per-iteration times of the version 2.0 samplers (paper model,
+`collapse_hyper = FALSE`; `legacy/sim/speed_benchmark.md`). The collapsed
+hyperparameter steps add about 10%. Against the paper model, the pattern
+priors add 15–55% with single-trait updates (q = 4–10). Joint updates add
+about 35% at q = 4 but 2.7× at q = 6 (`legacy/sim/benchmark_pattern_update.md`).
 
 | n | p | q | v1.0 | collapsed | conditional |
 |---|---|---|---|---|---|
@@ -584,8 +617,9 @@ Measured per-iteration times (`legacy/sim/benchmark_speed.R`):
    recomputes residuals from $X$ and $Y$, builds group precisions with
    Kronecker products, and uses full log-likelihoods for the conditional
    indicator updates. It draws random numbers in exactly the order used by
-   the C++ code. From the same seed the two agree to $10^{-13}$ over chained
-   sweeps, for both samplers and the large-group fallback.
+   the C++ code. From the same seed the two agree to about $10^{-13}$
+   (relative) over chained sweeps, for both samplers and the large-group
+   fallback. The tests use a tolerance of $10^{-8}$.
 2. **Brute force.**
    * $P_j$ and $h_j$ (§4.1) match finite-difference Hessians and gradients of
      the log full conditional.
@@ -594,10 +628,11 @@ Measured per-iteration times (`legacy/sim/benchmark_speed.R`):
    * The probit latent variables have the truncated-normal mean.
 3. **Geweke (2004) joint-distribution test** of the full sweep, with a
    correlated $\Sigma$ prior and test functions that include cross-trait
-   products of $b$. The collapsed sampler passes (max $|z|\approx1.3$ for 16
-   statistics). Two negative controls fail:
-   * the [S1.2] $b$ update ($|z|$ up to 7.6, in $s^2$, $\Sigma_{12}$ and $b_{12}^2$)
-   * the folded-normal probit draws ($|z|$ up to 6.8, in $d_0$ and $d_1$)
+   products of $b$. The collapsed sampler passes (max $|z|=1.65$ over 16
+   statistics; the tests allow 3.5). Two negative controls fail:
+   * the [S1.2] $b$ update ($|z|$ up to 8.6, in $s^2$, $\Sigma_{12}$ and $b_{12}^2$)
+   * the folded-normal probit draws ($|z|$ up to 8.0, in $d_0$, $d_1$ and
+     $\sum_j\gamma_j$)
 
    This shows the test has power against both errors.
 4. **Sampler agreement.** The conditional sampler mixes too slowly in the
@@ -626,21 +661,29 @@ Measured per-iteration times (`legacy/sim/benchmark_speed.R`):
 
 ## 7. Sensitivity to the $s^2$ prior
 
-The posterior of $s^2$ is informed only by the currently selected effects,
-since the others are drawn from the prior. It is therefore strongly tied to
-its prior, and through it so is the model size. A small $s^2$ makes the slab
-narrow enough for many small effects to enter.
+The posterior of $s^2$ is informed only by the currently selected effects:
+the others do not enter the likelihood, and §4.5b integrates them out. With
+a few selected effects it is therefore strongly tied to its prior, and
+through it so is the model size. A small $s^2$ makes the slab narrow enough
+for many small effects to enter.
 
-On paper Scenario III ($q=4$, true $s^2=0.05$ on the genotype scale):
+On paper Scenario III ($q=4$, true $s^2=0.05$ on the genotype scale), mean
+over 5 datasets with the current defaults (`"size"` pattern prior,
+`collapse_hyper = TRUE`; `legacy/sim/s2_prior_sensitivity.R`):
 
 | prior on $s^2$ | $E[s^2\mid Y]$ | model size | max non-causal PIP | SNP AUC |
 |---|---|---|---|---|
-| $1/s^2$ (v1.0) | 0.005 | 42 | 0.85 | 0.994 |
-| $IG(1, 0.01)$ | 0.006 | 42 | 0.82 | 0.994 |
-| $IG(1, 0.1)$ (default) | 0.028 | 16 | 0.38 | 1.000 |
-| $IG(1, 0.5)$ | 0.175 | 6.5 | 0.12 | 0.996 |
+| $1/s^2$ (v1.0) | 0.018 | 17.3 | 0.51 | 0.885 |
+| $IG(1, 0.01)$ | 0.015 | 16.9 | 0.54 | 0.882 |
+| $IG(1, 0.1)$ (default) | 0.057 | 8.6 | 0.37 | 0.877 |
+| $IG(1, 0.5)$ | 0.589 | 5.7 | 0.29 | 0.870 |
 
-The true model has 10 nonzero coefficients. The paper's remedy is Monte Carlo
+The true models have 10.6 nonzero coefficients on average. The vague priors
+roughly double the model size and raise the largest non-causal PIP to about
+0.5, while the ranking of SNPs (AUC) barely changes. With the version 2.0
+sampler the effect was larger: on one dataset the vague priors gave a model
+size of 42 and a largest non-causal PIP of 0.85, against 16 and 0.38 under
+the default. The paper's remedy is Monte Carlo
 EM for $\nu$ in $IG(1,\nu)$: $\nu^{(m)}=1/E_{\nu^{(m-1)}}[s^{-2}\mid Y]$
 (`mcem_nu()`).
 
@@ -655,9 +698,11 @@ EM for $\nu$ in $IG(1,\nu)$: $\nu^{(m)}=1/E_{\nu^{(m-1)}}[s^{-2}\mid Y]$
   with $\mathrm{mean}(1-PIP)\le\alpha$. Version 1.0 picked the grid threshold
   whose BFDR was *closest* to $\alpha$, which can exceed it.
 * **Subset PIP** ([M] eq. 12): $P(\beta_{jk}\ne0\ \forall k\in M\mid Y)$.
-* **Pattern probabilities.** With a pattern prior, `subset_pip()` and
-  `best_subset()` use the Rao–Blackwellised probabilities of §4.2b
-  (`estimator = "auto"`). `"freq"` uses the frequencies of the stored draws.
+* **Pattern probabilities.** With a pattern prior and joint pattern updates
+  (§4.2b; the default for $q\le4$), `subset_pip()` and `best_subset()` use
+  the Rao–Blackwellised probabilities (`estimator = "auto"`). Otherwise, and
+  with `estimator = "freq"`, they use the pattern frequencies of the stored
+  draws.
   `fit$draws$size_prob` holds $P(|z_j|=k\mid z_j\ne\emptyset)$ for each draw,
   under every model. `"bayes_factor"` divides by its average.
 * **Best subset.** `best_subset()` offers `"map"` (posterior mode of the
@@ -684,3 +729,5 @@ EM for $\nu$ in $IG(1,\nu)$: $\nu^{(m)}=1/E_{\nu^{(m-1)}}[s^{-2}\mid Y]$
 | Bernoulli draws | — | $\pi/(\pi+(1-\pi)e^{x})$ | log-odds with `plogis` |
 | BFDR | — | closest to $\alpha$ | largest set with BFDR $\le\alpha$ |
 | sampler | conditional [KM] | conditional, $O(np^2q^2)$ | collapsed (default) or conditional, $n$-free |
+| pattern prior | independent $\omega$ given $\gamma$ | same | `"size"` by default (§2b); the paper's with `pattern = "paper"` |
+| $s^2$, $\pi^{(\omega)}$, $d$ updates | condition on all of $b$, $\omega$, $\gamma$ | same | pseudo-prior draws integrated out (§4.5b, §4.8b, §4.9b, §4.8c–4.9c) |

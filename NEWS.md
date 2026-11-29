@@ -6,8 +6,8 @@
   defaults to `pattern = "size"`. Use `pattern = "paper"` for the paper's
   model, which fits from version 2.0 and their `update()` keep using.
   `mvbash()` falls back to `"paper"` with a message under
-  `sampler = "conditional"`, which the default cannot use. The deprecated `f()` wrapper
-  always uses `"paper"`.
+  `sampler = "conditional"`, which the default cannot use. The deprecated
+  `f()` wrapper always uses `"paper"`.
 * **Pattern priors (`mvbash_priors(pattern = )`).** Two new priors put the
   prior on each predictor's trait pattern directly: P(excluded) = 1 − π(γ)
   and P(pattern M) = π(γ)·p(M).
@@ -22,13 +22,16 @@
       keeps Rao–Blackwellised pattern probabilities in `fit$pattern_rb`.
       `best_subset()` and `subset_pip()` use them by default
       (`estimator = "auto"`). It needs q ≤ 10.
+    * `"single"` keeps no Rao–Blackwellised probabilities, so the subset
+      functions use pattern frequencies.
     * `"single"` flips one trait at a time, with no limit on q.
     * `"auto"` (default) uses `"joint"` for q ≤ 4 and `"single"` above.
     * In simulations (`legacy/sim/benchmark_pattern_update.md`) the two
       were equally accurate. `"joint"` was more stable from run to run (same
       best subset in 98% vs 95% of SNPs), but cost 1.2, 1.9 and 4.8 times
       `"single"`'s run time at q = 4, 6 and 8.
-    * Single updates cost 1.15–1.55 times the `"paper"` model's run time.
+    * Single updates cost 1.15–1.55 times the `"paper"` model's run time
+      (q = 4–10).
   * `pip()`, `trait_pip()` and `group_pip()` still count the stored draws.
   * Both priors need the collapsed sampler. See `docs/derivations.md` §2b,
     §4.2b, §4.2c and §4.8c–4.9c.
@@ -41,7 +44,9 @@
     probabilities. It was neutral on average with skewed sizes, but lost 4–8
     points when every causal SNP hits all q = 6 traits.
   * `"independent"` performed like `"paper"`.
-  * Predictor-level selection was unchanged, and run time rose by about 35–40%.
+  * Predictor-level selection was unchanged. With joint updates, run time
+    rose by about 35% at q = 4 and 2.7× at q = 6, which led to the
+    single-trait updates and `pattern_update = "auto"`.
 * **Slab options (`mvbash_priors(slab = )`).** The effect prior is
   b ~ N(0, s²U):
   * `"sigma"` (default): U = Σ, the paper.
@@ -69,11 +74,10 @@
     Those draws are then refreshed from their prior. The target posterior is
     unchanged.
   * Before, each update conditioned on draws from its own prior, so the
-    chains barely moved. Median ESS per 2000 draws (paper design, q = 4):
-    * s²: 18 → 1531
-    * π(ω): 11 → 126
-    * d₀, d₁: 25, 40 → 60, 144
-    * model size: 64 → 299
+    chains barely moved. Median ESS per 2000 draws over the 240 diagnostic
+    datasets (`legacy/sim/diagnose_subsets.md`, paper model):
+    * s²: 25 → 1259
+    * π(ω): 15 → 185
   * Pattern probabilities are much more stable: on the diagnostic designs,
     two independent runs choose the same best subset 96% of the time instead
     of 87%. See `legacy/sim/diagnose_subsets.md` and `docs/derivations.md`

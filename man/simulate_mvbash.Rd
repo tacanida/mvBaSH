@@ -51,8 +51,8 @@ correlation. The paper uses \code{s2 = 0.015} (\eqn{h^2 \approx 7\%}) or
 
 \item{rho_within, rho_between, maf}{Genotype model parameters.}
 
-\item{eqtl_prob}{Probability that a non-causal and a causal predictor is
-annotated (\code{A = 1}).}
+\item{eqtl_prob}{Probabilities that a non-causal and a causal predictor,
+respectively, is annotated (\code{A = 1}).}
 
 \item{scenario}{Optional preset \code{"I"} to \code{"V"} from the paper; explicit
 arguments override the preset.}

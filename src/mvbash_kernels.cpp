@@ -8,7 +8,8 @@
 //         P(z_j = 0) = 1 - pi_gamma_j,  P(z_j = M) = pi_gamma_j p(M)  (M != 0),
 // with p(M) a truncated Binomial(pi_omega) (1) or w_|M| / choose(q, |M|) with
 // w ~ Dirichlet (2). gamma_j = 1(z_j != 0) and omega_j = z_j; the predictor
-// step draws z_j from all 2^q patterns at once (section 4.2b).
+// step draws z_j from all 2^q patterns at once (section 4.2b) or one trait at
+// a time (section 4.2c).
 // The slab (section 2c) is b_j ~ N(0, s2 U) with U = Sigma (slab = 0, the
 // paper), U = D = diag(S_Y) (1) or U = (1 - lambda) D + lambda S_Y (2), where
 // S_Y is the sample covariance of Y, fixed, and lambda has a uniform prior on

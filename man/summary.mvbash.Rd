@@ -20,6 +20,6 @@ An object of class \code{summary.mvbash}.
 Selects predictors at BFDR level \code{alpha} and reports, for each, its group,
 PIP, trait-level PIPs and the traits with trait-level PIP of at least 0.5
 (the support of the posterior median), together with hyperparameter
-summaries. Use \code{\link[=best_subset]{best_subset()}} for the permutation-based response subset of
-the paper.
+summaries. Use \code{\link[=best_subset]{best_subset()}} for the most probable trait subset of each
+selected predictor, or the permutation method of the paper.
 }
