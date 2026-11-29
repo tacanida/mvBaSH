@@ -60,7 +60,8 @@ the posterior probability that the reported subset is right.
 \item \code{"bayes_factor"}: the pattern with the largest posterior-to-prior odds,
 the prior being the fit's pattern prior given inclusion, averaged over
 the draws (\code{fit$draws$size_prob}, or \code{fit$draws$pi_trait} for
-\code{pattern = "trait"}; for the paper's model, independent
+\code{pattern = "trait"}, or both \code{size_prob} and \code{trait_weight} for
+\code{pattern = "size_trait"}; for the paper's model, independent
 \eqn{Ber(\pi^{(\omega)})} indicators). It corrects the mode for the
 prior's preference for small or large subsets.
 \item \code{"median"}: the traits with \eqn{P(\beta_{gj,k} \ne 0 \mid \beta_{gj} \ne 0)

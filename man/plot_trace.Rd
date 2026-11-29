@@ -16,8 +16,10 @@ plot_trace(fit, which = NULL)
 the mean share of traits per included predictor, \eqn{\sum_k k w_k / q},
 and \code{mean_trait_rate} for \code{pattern = "trait"};
 \item \code{"size_weights"}: the size weights \eqn{w_k = P(|z| = k \mid z \ne 0)}
-(\code{pattern = "size"} only);
+(\code{pattern = "size"} and \code{"size_trait"});
 \item \code{"pi_trait"}: the trait rates \eqn{\pi_k} (\code{pattern = "trait"} only);
+\item \code{"trait_weight"}: the relative trait weights
+\eqn{\lambda_k / \sum_l \lambda_l} (\code{pattern = "size_trait"} only);
 \item \code{"lambda"}: the slab mixing weight (\code{slab = "mix"} only);
 \item \code{"size"} (number of nonzero coefficients) and \code{"Sigma"} (residual
 variances).

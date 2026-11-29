@@ -39,7 +39,25 @@
 #'   which traits causal predictors tend to act on. The zero truncation is
 #'   removed by data augmentation, so the rates have exact Gibbs updates
 #'   (`docs/derivations.md`, section 4.9c). Draws are in
-#'   `fit$draws$pi_trait`.
+#'   `fit$draws$pi_trait`;
+#' * `"size_trait"`: \eqn{w_{|M|} \prod_{k \in M} \lambda_k / e_{|M|}(\lambda)},
+#'   where \eqn{e_m} is the elementary symmetric polynomial of degree
+#'   \eqn{m}. The size comes from the Dirichlet size weights \eqn{w}, as for
+#'   `"size"`, and the traits of a given size from trait weights
+#'   \eqn{\lambda_k = e^{\theta_k}}, \eqn{\theta_k \sim N(0, \tau^2)},
+#'   \eqn{\tau} = `trait_sd`. With equal weights this is `"size"`. Only the
+#'   relative weights are identified; they are stored as
+#'   \eqn{\lambda_k / \sum_l \lambda_l} in `fit$draws$trait_weight`. The
+#'   weights have exact Gibbs updates by Polya-Gamma augmentation
+#'   (`docs/derivations.md`, section 4.9c).
+#'
+#' In simulations (`legacy/sim/benchmark_size_trait.md`), `"size_trait"`
+#' gained 3 to 11 points of exact subset recovery over `"size"` when traits
+#' differ in how often they are hit. It lost about 2 points when they do not.
+#' `"trait"` gained more when the truth is its own model, but lost 8 points
+#' when subset sizes are uniform. With `trait_sd = 1` the weights are shrunk
+#' strongly and their intervals under-cover; `trait_sd = 2` was better
+#' calibrated (97% coverage) at a cost of 3 points with equal rates.
 #'
 #' `"trait"` gained 10 to 13 points of exact subset recovery over `"size"`
 #' in simulations where the traits differ in how often they are hit
@@ -59,7 +77,7 @@
 #' gap, but lost about 3 points where sizes vary, so the default stays 1.
 #' Predictor-level selection was the same under all three.
 #'
-#' All three need the collapsed sampler. They are sampled according to
+#' All four need the collapsed sampler. They are sampled according to
 #' `pattern_update` in [mvbash()]:
 #' * for \eqn{q \le 4}, by default, each \eqn{z_{gj}} is drawn from all
 #'   \eqn{2^q} patterns at once, and the fit keeps Rao-Blackwellised pattern
@@ -68,8 +86,8 @@
 #' * otherwise, one trait at a time, with no limit on \eqn{q}.
 #'
 #' With `sampler = "conditional"`, the default `"size"` falls back to
-#' `"paper"` with a message, and an explicit `"size"`, `"independent"` or
-#' `"trait"` stops with an error.
+#' `"paper"` with a message, and an explicit `"size"`, `"independent"`,
+#' `"trait"` or `"size_trait"` stops with an error.
 #'
 #' @section Slab:
 #' The prior of an effect row is \eqn{b_{gj} \sim N_q(0, s^2 U)}
@@ -109,11 +127,15 @@
 #'   \eqn{\pi^{(\omega)}}. For `pattern = "trait"`, `pi_omega` is the Beta
 #'   prior of every trait rate \eqn{\pi_k}.
 #' @param pattern Prior on the trait pattern of a predictor: `"size"`
-#'   (default), `"paper"`, `"independent"` or `"trait"`; see Pattern priors.
+#'   (default), `"paper"`, `"independent"`, `"trait"` or `"size_trait"`; see
+#'   Pattern priors.
 #' @param slab Covariance shape of the effect prior: `"sigma"` (default),
 #'   `"diag"` or `"mix"`; see Slab.
 #' @param size_conc Concentration \eqn{c} of the Dirichlet prior on the size
-#'   weights (`pattern = "size"` only).
+#'   weights (`pattern = "size"` and `"size_trait"`).
+#' @param trait_sd Prior standard deviation \eqn{\tau} of the log trait
+#'   weights (`pattern = "size_trait"` only). Two traits' weights then differ
+#'   a priori by a factor of \eqn{e^{\pm 1.96 \sqrt{2} \tau}} (95%).
 #' @param d_mean,d_var Prior means and variances of the probit coefficients
 #'   \eqn{(d_0, d_1)}. The paper sets the mean of \eqn{d_1} (\eqn{\mu_d}) to 0
 #'   in the real-data analysis; a positive value up-weights annotated
@@ -129,13 +151,16 @@
 #' @export
 mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1),
                           d_mean = c(0, 0), d_var = c(5, 5), Sigma_df = NULL,
-                          Sigma_scale = NULL, pattern = c("size", "paper", "independent", "trait"),
-                          size_conc = 1, slab = c("sigma", "diag", "mix")) {
+                          Sigma_scale = NULL, pattern = c("size", "paper", "independent", "trait", "size_trait"),
+                          size_conc = 1, slab = c("sigma", "diag", "mix"), trait_sd = 1) {
   slab <- match.arg(slab)
   pattern_explicit <- !missing(pattern)
   pattern <- match.arg(pattern)
   if (!is.numeric(size_conc) || length(size_conc) != 1 || !(size_conc > 0)) {
     stop("`size_conc` must be a positive number.", call. = FALSE)
+  }
+  if (!is.numeric(trait_sd) || length(trait_sd) != 1 || !(trait_sd > 0)) {
+    stop("`trait_sd` must be a positive number.", call. = FALSE)
   }
   chk2 <- function(x, nm, pos = FALSE, nonneg = FALSE) {
     if (!is.numeric(x) || length(x) != 2 || anyNA(x)) {
@@ -163,7 +188,7 @@ mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1)
   }
   structure(list(s2 = s2, pi_alpha = pi_alpha, pi_omega = pi_omega, d_mean = d_mean,
                  d_var = d_var, Sigma_df = Sigma_df, Sigma_scale = Sigma_scale,
-                 pattern = pattern, size_conc = size_conc,
+                 pattern = pattern, size_conc = size_conc, trait_sd = trait_sd,
                  pattern_explicit = pattern_explicit, slab = slab),
             class = "mvbash_priors")
 }
@@ -178,8 +203,11 @@ print.mvbash_priors <- function(x, ...) {
   cat("  pattern   :", switch(pat, paper = "paper (gamma x independent omega)",
                                independent = "independent omega given inclusion",
                                trait = "one rate per trait given inclusion",
-                               size = sprintf("size, w ~ Dirichlet(%g)", x$size_conc)), "\n")
-  if (pat != "size") {
+                               size = sprintf("size, w ~ Dirichlet(%g)", x$size_conc),
+                               size_trait = sprintf(
+                                 "size x trait weights, w ~ Dirichlet(%g), log weights ~ N(0, %g^2)",
+                                 x$size_conc, x$trait_sd)), "\n")
+  if (!pat %in% c("size", "size_trait")) {
     cat(sprintf("  %s: Beta(%g, %g)\n", if (pat == "trait") "pi_trait  " else "pi_omega  ",
                 x$pi_omega[1], x$pi_omega[2]))
   }
@@ -210,6 +238,7 @@ resolve_priors <- function(priors, q, r) {
        d_var = as.numeric(priors$d_var[seq_len(r)]), Sigma_df = as.numeric(df),
        Sigma_scale = unname(as.matrix(Psi)), pattern = pattern_code(priors),
        size_conc = if (is.null(priors$size_conc)) 1 else as.numeric(priors$size_conc),
+       trait_sd = if (is.null(priors$trait_sd)) 1 else as.numeric(priors$trait_sd),
        slab = slab_code(priors))
 }
 
@@ -230,5 +259,5 @@ slab_setup <- function(pr, dat) {
 
 pattern_code <- function(priors) {
   pat <- if (is.null(priors[["pattern"]])) "paper" else priors[["pattern"]]
-  match(pat, c("paper", "independent", "size", "trait")) - 1L
+  match(pat, c("paper", "independent", "size", "trait", "size_trait")) - 1L
 }

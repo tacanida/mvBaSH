@@ -145,7 +145,8 @@ test_that("conditional and collapsed samplers agree on a fixed data set", {
 geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "sigma",
                            sampler = "collapsed", pattern_update = "joint") {
   g <- geweke_setup(seed)
-  g$pr$pattern <- match(pattern, c("paper", "independent", "size", "trait")) - 1L
+  g$pr$pattern <- match(pattern, c("paper", "independent", "size", "trait", "size_trait")) - 1L
+  g$pr$trait_sd <- 0.8
   g$pr$size_conc <- 1.5
   # Slab (section 2c) with a fixed S_Y, as the sampler treats it.
   g$pr$slab <- match(slab, c("sigma", "diag", "mix")) - 1L
@@ -165,8 +166,14 @@ geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "s
     gamma <- rbinom(p, 1, pg)
     lambda <- if (slab == "mix") sample(pr$lambda_grid, 1) else 1  # a parameter only for "mix"
     pt <- rep(0.5, q)
+    th <- rep(0, q)
     if (pattern == "paper") {
       po <- rbeta(1, 2, 2); w <- rep(1 / q, q)
+    } else if (pattern == "size_trait") {
+      w <- rgamma(q, pr$size_conc); w <- w / sum(w); po <- sum(seq_len(q) * w) / q
+      th <- rnorm(q, 0, pr$trait_sd)
+      lp <- exp(mvbash:::ref_pattern_logprior(4, NA, w, q, th = th))
+      pat <- function() mvbash:::ref_bits(sample.int(2^q - 1, 1, prob = lp), q)
     } else if (pattern == "trait") {
       pt <- rbeta(q, 2, 2); po <- mean(pt); w <- rep(1 / q, q)
       pat <- function() repeat { z <- rbinom(q, 1, pt); if (any(z == 1)) return(z) }
@@ -187,10 +194,12 @@ geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L, slab = "s
     b <- matrix(rnorm(p * q), p, q) %*% chol(s2 * U)
     list(b = b, B = omega * (alpha[g1] * gamma) * b, Sigma = Sigma, Omega = solve(Sigma),
          omega = omega, alpha = alpha, gamma = gamma, d = d, chi = rep(0, p), pi_gamma = pg,
-         s2 = s2, pi_alpha = pa, pi_omega = po, lambda = lambda, w = w, pi_trait = pt)
+         s2 = s2, pi_alpha = pa, pi_omega = po, lambda = lambda, w = w, pi_trait = pt,
+         theta_trait = th)
   }
   tf <- function(st) c(s2 = st$s2, pa = st$pi_alpha, po = st$pi_omega, w1 = st$w[1],
                        pt1 = st$pi_trait[1], pt2 = st$pi_trait[2],
+                       th1 = st$theta_trait[1], thd = st$theta_trait[1] - st$theta_trait[2],
                        t1 = sum(st$omega[, 1]), t2 = sum(st$omega[, 2]),
                        lam = st$lambda, S11 = st$Sigma[1, 1],
                        d0 = st$d[1], d1 = st$d[2], S12 = st$Sigma[1, 2],
@@ -278,5 +287,17 @@ test_that("Geweke test passes for the trait-rate pattern prior", {
 test_that("Geweke test passes for the trait-rate prior, single updates, large-group fallback", {
   skip_on_cran()
   z <- geweke_pattern("trait", 52, pattern_update = "single", max_block = 2L)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for the size_trait pattern prior", {
+  skip_on_cran()
+  z <- geweke_pattern("size_trait", 61)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for size_trait, single updates, large-group fallback", {
+  skip_on_cran()
+  z <- geweke_pattern("size_trait", 62, pattern_update = "single", max_block = 2L)
   expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
 })

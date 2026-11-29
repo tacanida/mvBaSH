@@ -23,7 +23,9 @@ PIP, trait-level PIPs and the traits with trait-level PIP of at least 0.5
 summaries. The hyperparameters follow the fitted model: for
 \code{pattern = "size"} the table gives the size weights \code{w[k]} and the mean
 trait share (\code{trait_share}) instead of \eqn{\pi^{(\omega)}}, for
-\code{pattern = "trait"} the trait rates \code{pi[trait]} and their mean, and for
+\code{pattern = "trait"} the trait rates \code{pi[trait]} and their mean, for
+\code{pattern = "size_trait"} the size weights and the relative trait weights
+\code{weight[trait]}, and for
 \code{slab = "mix"} it includes \eqn{\lambda}. Use \code{\link[=best_subset]{best_subset()}} for the most
 probable trait subset of each selected predictor, or the permutation method
 of the paper.

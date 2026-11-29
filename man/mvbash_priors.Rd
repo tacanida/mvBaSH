@@ -12,9 +12,10 @@ mvbash_priors(
   d_var = c(5, 5),
   Sigma_df = NULL,
   Sigma_scale = NULL,
-  pattern = c("size", "paper", "independent", "trait"),
+  pattern = c("size", "paper", "independent", "trait", "size_trait"),
   size_conc = 1,
-  slab = c("sigma", "diag", "mix")
+  slab = c("sigma", "diag", "mix"),
+  trait_sd = 1
 )
 }
 \arguments{
@@ -40,13 +41,18 @@ predictors.}
 paper's choice \eqn{IW(q, I_q)}.}
 
 \item{pattern}{Prior on the trait pattern of a predictor: \code{"size"}
-(default), \code{"paper"}, \code{"independent"} or \code{"trait"}; see Pattern priors.}
+(default), \code{"paper"}, \code{"independent"}, \code{"trait"} or \code{"size_trait"}; see
+Pattern priors.}
 
 \item{size_conc}{Concentration \eqn{c} of the Dirichlet prior on the size
-weights (\code{pattern = "size"} only).}
+weights (\code{pattern = "size"} and \code{"size_trait"}).}
 
 \item{slab}{Covariance shape of the effect prior: \code{"sigma"} (default),
 \code{"diag"} or \code{"mix"}; see Slab.}
+
+\item{trait_sd}{Prior standard deviation \eqn{\tau} of the log trait
+weights (\code{pattern = "size_trait"} only). Two traits' weights then differ
+a priori by a factor of \eqn{e^{\pm 1.96 \sqrt{2} \tau}} (95\%).}
 }
 \value{
 A list of class \code{mvbash_priors}.
@@ -93,8 +99,26 @@ causal predictors tend to act on;
 which traits causal predictors tend to act on. The zero truncation is
 removed by data augmentation, so the rates have exact Gibbs updates
 (\code{docs/derivations.md}, section 4.9c). Draws are in
-\code{fit$draws$pi_trait}.
+\code{fit$draws$pi_trait};
+\item \code{"size_trait"}: \eqn{w_{|M|} \prod_{k \in M} \lambda_k / e_{|M|}(\lambda)},
+where \eqn{e_m} is the elementary symmetric polynomial of degree
+\eqn{m}. The size comes from the Dirichlet size weights \eqn{w}, as for
+\code{"size"}, and the traits of a given size from trait weights
+\eqn{\lambda_k = e^{\theta_k}}, \eqn{\theta_k \sim N(0, \tau^2)},
+\eqn{\tau} = \code{trait_sd}. With equal weights this is \code{"size"}. Only the
+relative weights are identified; they are stored as
+\eqn{\lambda_k / \sum_l \lambda_l} in \code{fit$draws$trait_weight}. The
+weights have exact Gibbs updates by Polya-Gamma augmentation
+(\code{docs/derivations.md}, section 4.9c).
 }
+
+In simulations (\code{legacy/sim/benchmark_size_trait.md}), \code{"size_trait"}
+gained 3 to 11 points of exact subset recovery over \code{"size"} when traits
+differ in how often they are hit. It lost about 2 points when they do not.
+\code{"trait"} gained more when the truth is its own model, but lost 8 points
+when subset sizes are uniform. With \code{trait_sd = 1} the weights are shrunk
+strongly and their intervals under-cover; \code{trait_sd = 2} was better
+calibrated (97\% coverage) at a cost of 3 points with equal rates.
 
 \code{"trait"} gained 10 to 13 points of exact subset recovery over \code{"size"}
 in simulations where the traits differ in how often they are hit
@@ -114,7 +138,7 @@ all traits and \eqn{q} is large, \code{"paper"} or \code{"independent"} did bett
 gap, but lost about 3 points where sizes vary, so the default stays 1.
 Predictor-level selection was the same under all three.
 
-All three need the collapsed sampler. They are sampled according to
+All four need the collapsed sampler. They are sampled according to
 \code{pattern_update} in \code{\link[=mvbash]{mvbash()}}:
 \itemize{
 \item for \eqn{q \le 4}, by default, each \eqn{z_{gj}} is drawn from all
@@ -125,8 +149,8 @@ probabilities (\code{fit$pattern_rb}), which \code{\link[=best_subset]{best_subs
 }
 
 With \code{sampler = "conditional"}, the default \code{"size"} falls back to
-\code{"paper"} with a message, and an explicit \code{"size"}, \code{"independent"} or
-\code{"trait"} stops with an error.
+\code{"paper"} with a message, and an explicit \code{"size"}, \code{"independent"},
+\code{"trait"} or \code{"size_trait"} stops with an error.
 }
 
 \section{Slab}{
