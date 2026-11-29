@@ -821,6 +821,16 @@ None was included. The grid code is kept, unmerged, in
   `"bayes_factor"`, `"median"`, and `"permutation"` (Algorithm 1 of [M], with
   the manuscript's cell permutation or the authors' original row-resampling
   reference). See `legacy/sim/benchmark_subsets.md` for the comparison.
+* **Credible subsets.** `credible_subset()` reports a set instead of one
+  pattern, using $P(z_j=M\mid z_j\ne\emptyset,Y)$. With `"pattern"`
+  (default) it keeps the most probable patterns until their total reaches
+  the level (a highest-posterior-density set). The *core* is their
+  intersection and the *possible* traits their union, so the posterior
+  probability that core $\subseteq$ true support $\subseteq$ possible is at
+  least the level. With `"marginal"` the core is
+  $\{k:P(z_{jk}=1\mid z_j\ne\emptyset)\ge\text{level}\}$ and the possible
+  traits $\{k:P(\cdot)>1-\text{level}\}$. See
+  `legacy/sim/benchmark_credible.md`.
 
 ## 9. Differences from [S] and from version 1.0
 

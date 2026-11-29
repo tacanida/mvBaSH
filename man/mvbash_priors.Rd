@@ -15,7 +15,7 @@ mvbash_priors(
   pattern = c("size", "paper", "independent", "trait", "size_trait"),
   size_conc = 1,
   slab = c("sigma", "diag", "mix"),
-  trait_sd = 1
+  trait_sd = 2
 )
 }
 \arguments{

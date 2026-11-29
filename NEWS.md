@@ -133,6 +133,15 @@
 
 ## Summaries and diagnostics
 
+* **`credible_subset()`** reports credible sets of response subsets
+  instead of a single best subset. For each predictor it gives a *core*
+  (traits it acts on), the *possible* traits (those not ruled out) and the
+  undecided traits between them. `method = "pattern"` (default) uses a
+  highest-probability set of patterns, and `"marginal"` thresholds each
+  trait's probability. In simulations (`legacy/sim/benchmark_credible.md`),
+  95% sets of selected SNPs covered the true pattern 95.3% of the time, and
+  99.2% of core traits were true. The data rarely ruled a trait out, though,
+  so the possible set was usually all traits.
 * `plot_trace()`, `mcmc_diagnostics()` and `as_mcmc()` follow the fitted
   model. They include λ for `slab = "mix"`. For `pattern = "size"`, the
   diagnostics include the size weights `w[k]`, and π(ω) is labelled

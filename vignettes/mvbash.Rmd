@@ -126,6 +126,19 @@ the source repository (`legacy/sim/benchmark_subsets.md`) found the default
 best_subset(fit, alpha = 0.1, method = "permutation", reference = "rows", R = 100, seed = 1)
 ```
 
+`credible_subset()` reports a set instead of a single subset. The *core*
+holds the traits the SNP acts on with high posterior probability, and the
+*possible* traits are those that cannot be ruled out; with `level = 0.95`,
+the true traits lie between the two with posterior probability at least
+0.95. Traits in the possible set but not the core are undecided. In
+simulations (`legacy/sim/benchmark_credible.md`) the core was reliable, but
+at this sample size the data rarely rule a trait out, so the possible set
+was usually all traits.
+
+```{r}
+credible_subset(fit, alpha = 0.1)
+```
+
 ## Effect sizes
 
 The posterior median is the paper's point estimator. It is zero for

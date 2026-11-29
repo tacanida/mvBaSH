@@ -38,6 +38,7 @@ mcmc_diagnostics(fit)               # ESS and split R-hat
 pip(fit); trait_pip(fit); group_pip(fit)
 selected(fit, alpha = 0.05)
 best_subset(fit, alpha = 0.05)      # traits each selected SNP acts on
+credible_subset(fit, alpha = 0.05)  # core and possible traits, 95% credible
 coef(fit)                           # posterior median (the paper's estimator)
 
 plot(fit)                           # PIPs with the BFDR threshold

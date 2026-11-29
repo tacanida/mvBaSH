@@ -119,3 +119,45 @@ test_that("diagnostics and plots run", {
   expect_no_error(plot_subsets(best_subset(f, predictors = fit_small()$sim$causal)))
   expect_no_error(plot_trait_pip(f, truth = fit_small()$sim$B))
 })
+
+test_that("credible_subset returns nested, valid credible sets", {
+  f <- fit_small()$fit
+  pr <- fit_small()$sim$causal
+  tn <- f$trait_names
+  ex <- subset_pip(f, predictors = pr, type = "exact")
+  cond <- ex / rowSums(ex)
+  for (lev in c(0.8, 0.95)) {
+    cs <- credible_subset(f, level = lev, predictors = pr)
+    expect_s3_class(cs, "mvbash_credible")
+    core <- attr(cs, "core")
+    poss <- attr(cs, "possible")
+    expect_true(all(!core | poss))
+    expect_true(all(cs$mass >= lev - 1e-12))
+    for (i in seq_along(pr)) {
+      s <- attr(cs, "sets")[[i]]
+      expect_equal(length(s), cs$n_patterns[i])
+      expect_equal(unname(s), unname(sort(cond[i, ], decreasing = TRUE)[seq_along(s)]))
+      # The set is the smallest one: without its last pattern it misses the level.
+      expect_lt(sum(s) - s[length(s)], lev)
+      in_set <- lapply(strsplit(names(s), "+", fixed = TRUE), function(x) tn %in% x)
+      expect_equal(unname(core[i, ]), Reduce(`&`, in_set))
+      expect_equal(unname(poss[i, ]), Reduce(`|`, in_set))
+    }
+    expect_equal(cs$map, colnames(ex)[apply(ex, 1, which.max)])
+  }
+  # A higher level gives a larger set.
+  lo <- credible_subset(f, level = 0.6, predictors = pr)
+  hi <- credible_subset(f, level = 0.99, predictors = pr)
+  expect_true(all(hi$n_patterns >= lo$n_patterns))
+  expect_true(all(attr(lo, "possible") <= attr(hi, "possible")))
+  expect_true(all(attr(lo, "core") >= attr(hi, "core")))
+  # Marginal method: thresholds on the conditional trait probabilities.
+  cm <- credible_subset(f, predictors = pr, method = "marginal")
+  tp <- attr(cm, "trait_prob")
+  expect_equal(attr(cm, "core"), tp >= 0.95)
+  expect_equal(attr(cm, "possible"), tp > 0.05)
+  expect_null(cm$n_patterns)
+  expect_output(print(cm), "trait by trait")
+  expect_output(print(credible_subset(f, predictors = pr)), "credible response subsets")
+  expect_error(credible_subset(f, level = 0.4, predictors = pr), "level")
+})

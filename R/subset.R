@@ -310,3 +310,139 @@ print.mvbash_subsets <- function(x, digits = 3, ...) {
   print(df, digits = digits, row.names = FALSE)
   invisible(x)
 }
+
+#' Credible sets of response subsets
+#'
+#' Instead of a single best subset, reports for each predictor the traits it
+#' surely acts on (the *core*), the traits it may act on (the *possible*
+#' traits) and, with `method = "pattern"`, a credible set of trait patterns.
+#'
+#' All probabilities are conditional on the predictor being included:
+#' \eqn{P(supp(\beta_{gj}) = M \mid supp \ne \emptyset, X, Y)}.
+#'
+#' @section Methods:
+#' * `"pattern"` (default): a highest-posterior-density set of patterns. The
+#'   non-empty patterns are sorted by posterior probability and the most
+#'   probable ones are kept until their total reaches `level`. The core is
+#'   the traits in every kept pattern (their intersection), and the possible
+#'   traits are the traits in any kept pattern (their union). Whenever the
+#'   true pattern is in the set, which has posterior probability at least
+#'   `level`, the true traits contain the core and lie within the possible
+#'   traits.
+#' * `"marginal"`: trait by trait, using
+#'   \eqn{P(\beta_{gj,k} \ne 0 \mid \beta_{gj} \ne 0)}. The core is the traits
+#'   with this probability at least `level`, and the possible traits are those
+#'   with probability above `1 - level`. Each trait in the core, and each
+#'   trait left out of the possible traits, is then wrong with posterior
+#'   probability at most `1 - level`, but there is no guarantee for the set
+#'   as a whole.
+#'
+#' A trait in the possible set but not in the core is *undecided*: the data
+#' cannot say whether the predictor acts on it.
+#'
+#' In simulations (`legacy/sim/benchmark_credible.md` in the source
+#' repository), the 95% sets of selected predictors were calibrated and the
+#' core was almost free of false traits. Ruling a trait out takes much more
+#' data than detecting one, though, so at moderate sample sizes the possible
+#' set is often all traits. For predictors that are rarely included, the
+#' pattern given inclusion rests on few draws unless Rao-Blackwellised
+#' probabilities are available (joint pattern updates, the default for
+#' \eqn{q \le 4}). Their credible sets can then under-cover.
+#'
+#' @inheritParams best_subset
+#' @param level Credible level, in (0.5, 1).
+#' @param method `"pattern"` or `"marginal"`; see Methods.
+#' @return An object of class `mvbash_credible`: a data frame with one row per
+#'   predictor (`predictor`, `group`, `pip`, `core`, `possible`, `undecided`,
+#'   traits joined with `+` and `""` for none, their sizes `n_core` and
+#'   `n_possible`, and the posterior mode `map` with its probability
+#'   `map_prob`). For `method = "pattern"` it also has `n_patterns`, the
+#'   number of patterns in the credible set, and `mass`, their total
+#'   probability. The attributes `core` and `possible` hold logical
+#'   predictor-by-trait matrices, `trait_prob` the conditional trait
+#'   probabilities, and `sets` (pattern method) a list with each predictor's
+#'   credible patterns and their probabilities.
+#' @seealso [best_subset()], [subset_pip()]
+#' @examples
+#' set.seed(1)
+#' sim <- simulate_mvbash(n = 300, group_sizes = c(5, 5, 5), q = 3, n_causal = 2,
+#'                        heterogeneous = TRUE, s2 = 0.1)
+#' fit <- mvbash(sim$Y, sim$X, sim$group, n_iter = 600, burnin = 200)
+#' credible_subset(fit, predictors = sim$causal)
+#' credible_subset(fit, predictors = sim$causal, method = "marginal")
+#' sim$subsets
+#' @export
+credible_subset <- function(fit, level = 0.95, alpha = 0.05, predictors = NULL,
+                            method = c("pattern", "marginal"),
+                            estimator = c("auto", "rb", "freq")) {
+  check_fit(fit)
+  method <- match.arg(method)
+  if (!is.numeric(level) || length(level) != 1 || level <= 0.5 || level >= 1) {
+    stop("`level` must be a number in (0.5, 1).", call. = FALSE)
+  }
+  tn <- fit$trait_names
+  q <- length(tn)
+  check_q(q)
+  pr <- pick_predictors(fit, predictors, alpha, fallback = "error")
+  J <- match(pr, fit$predictor_names)
+  freq <- pattern_probs(fit, J, estimator)
+  prob <- freq[, -1, drop = FALSE]
+  tot <- rowSums(prob)
+  prob <- prob / ifelse(tot > 0, tot, 1)
+  labs <- subset_labels(tn)
+  bits <- outer(seq_len(2^q - 1), seq_len(q), function(m, k) bitwAnd(m, 2^(k - 1)) > 0)
+  tprob <- prob %*% (bits * 1)
+  core <- poss <- matrix(FALSE, length(J), q, dimnames = list(pr, tn))
+  dimnames(tprob) <- list(pr, tn)
+  n_pat <- mass <- rep(NA_real_, length(J))
+  sets <- vector("list", length(J))
+  names(sets) <- pr
+  for (i in seq_along(J)) {
+    if (tot[i] <= 0) {
+      # Never included in the draws: nothing is known about the pattern.
+      poss[i, ] <- TRUE
+      next
+    }
+    if (method == "pattern") {
+      o <- order(prob[i, ], decreasing = TRUE)
+      cum <- cumsum(prob[i, o])
+      m <- which(cum >= level - 1e-12)[1]
+      keep <- o[seq_len(m)]
+      core[i, ] <- apply(bits[keep, , drop = FALSE], 2, all)
+      poss[i, ] <- apply(bits[keep, , drop = FALSE], 2, any)
+      n_pat[i] <- m
+      mass[i] <- cum[m]
+      sets[[i]] <- stats::setNames(prob[i, keep], labs[keep])
+    } else {
+      core[i, ] <- tprob[i, ] >= level
+      poss[i, ] <- tprob[i, ] > 1 - level
+    }
+  }
+  join <- function(M) apply(M, 1, function(r) paste(tn[r], collapse = "+"))
+  best <- apply(prob, 1, which.max)
+  out <- data.frame(predictor = pr, group = as.character(fit$group[J]), pip = unname(pip(fit)[J]),
+                    core = join(core), possible = join(poss), undecided = join(poss & !core),
+                    n_core = rowSums(core), n_possible = rowSums(poss),
+                    map = labs[best], map_prob = prob[cbind(seq_along(J), best)],
+                    stringsAsFactors = FALSE)
+  if (method == "pattern") {
+    out$n_patterns <- n_pat
+    out$mass <- mass
+  }
+  out$map[tot <= 0] <- NA
+  out$map_prob[tot <= 0] <- NA
+  rownames(out) <- NULL
+  structure(out, core = core, possible = poss, trait_prob = tprob,
+            sets = if (method == "pattern") sets, level = level, method = method,
+            class = c("mvbash_credible", "data.frame"))
+}
+
+#' @export
+print.mvbash_credible <- function(x, digits = 3, ...) {
+  how <- if (attr(x, "method") == "pattern") "highest-probability patterns" else "trait by trait"
+  cat(sprintf("%g%% credible response subsets (%s, given inclusion)\n", 100 * attr(x, "level"), how))
+  df <- as.data.frame(unclass(x)[names(x)], stringsAsFactors = FALSE)
+  for (v in c("core", "possible", "undecided")) df[[v]][df[[v]] == ""] <- "-"
+  print(df, digits = digits, row.names = FALSE)
+  invisible(x)
+}
