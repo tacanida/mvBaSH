@@ -97,6 +97,13 @@ plot(fit, "trait_pip", alpha = 0.1, truth = sim$B)
 SNP. It also reports `prob`, the posterior probability that this is exactly
 the SNP's support given that the SNP is causal.
 
+By default (`mvbash_priors(pattern = "size")`), each SNP's trait pattern has
+a prior that is uniform over the number of traits it affects, with the size
+distribution learned from the data. The sampler draws a SNP's whole pattern
+at once and stores Rao-Blackwellised pattern probabilities
+(`fit$pattern_rb`), which `best_subset()` uses. `pattern = "paper"` gives the
+paper's model, with independent trait indicators.
+
 ```{r}
 bs <- best_subset(fit, alpha = 0.1)
 bs

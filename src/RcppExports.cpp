@@ -47,10 +47,24 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// pattern_lml_cpp
+arma::vec pattern_lml_cpp(const Rcpp::List& data, const Rcpp::List& state, int j1);
+RcppExport SEXP _mvbash_pattern_lml_cpp(SEXP dataSEXP, SEXP stateSEXP, SEXP j1SEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type data(dataSEXP);
+    Rcpp::traits::input_parameter< const Rcpp::List& >::type state(stateSEXP);
+    Rcpp::traits::input_parameter< int >::type j1(j1SEXP);
+    rcpp_result_gen = Rcpp::wrap(pattern_lml_cpp(data, state, j1));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_mvbash_mvbash_run_cpp", (DL_FUNC) &_mvbash_mvbash_run_cpp, 12},
     {"_mvbash_block_lml_cpp", (DL_FUNC) &_mvbash_block_lml_cpp, 4},
+    {"_mvbash_pattern_lml_cpp", (DL_FUNC) &_mvbash_pattern_lml_cpp, 3},
     {NULL, NULL, 0}
 };
 

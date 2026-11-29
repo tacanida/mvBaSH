@@ -6,8 +6,9 @@
 #'
 #' * `f(X, Y, group, A, burnin, niter)` is `mvbash(Y, X, group, A, n_iter =
 #'   burnin + niter, burnin = burnin, sampler = "conditional", priors =
-#'   mvbash_priors(s2 = c(0, 0)))`, i.e. the sampler and \eqn{s^2} prior of the
-#'   original code, with the corrected full conditionals.
+#'   mvbash_priors(s2 = c(0, 0), pattern = "paper"))`, i.e. the model, sampler
+#'   and \eqn{s^2} prior of the original code, with the corrected full
+#'   conditionals.
 #' * `f_extend(output, nupdate)` is `update(output, n_iter = nupdate)`.
 #' * `get_pips(output)` is [pip()] and `pos_med(output)` is [coef.mvbash()].
 #'
@@ -24,7 +25,7 @@ NULL
 f <- function(X, Y, group, A, burnin = 2500, niter = 5000) {
   .Deprecated("mvbash", package = "mvbash")
   mvbash(Y, X, group = group, A = A, n_iter = burnin + niter, burnin = burnin,
-         sampler = "conditional", priors = mvbash_priors(s2 = c(0, 0)))
+         sampler = "conditional", priors = mvbash_priors(s2 = c(0, 0), pattern = "paper"))
 }
 
 #' @rdname mvbash-deprecated

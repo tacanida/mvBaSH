@@ -128,6 +128,7 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
   n_chains <- as.integer(n_chains)
   if (n_chains < 1) stop("`n_chains` must be at least 1.", call. = FALSE)
   dat <- prepare_data(Y, X, group, A, standardize)
+  priors <- check_pattern(priors, sampler, dat$q)
   pr <- resolve_priors(priors, dat$q, ncol(dat$AMAT))
   if (!is.null(seed)) set.seed(seed)
   seeds <- if (n_chains > 1) sample.int(.Machine$integer.max, n_chains) else NULL
@@ -140,6 +141,25 @@ mvbash <- function(Y, X, group = NULL, A = NULL, priors = mvbash_priors(),
   runs <- run_chains(dat, pr, settings, init, seeds, cores, verbose)
   settings$runtime <- proc.time()[["elapsed"]] - t0
   build_fit(runs, dat, settings, call, keep_data)
+}
+
+# Pattern priors other than "paper" need the collapsed sampler and q <= 10.
+# The default "size" falls back to "paper"; an explicit choice is an error.
+check_pattern <- function(priors, sampler, q) {
+  pat <- if (is.null(priors$pattern)) "paper" else priors$pattern
+  if (pat == "paper") return(priors)
+  why <- if (sampler != "collapsed") {
+    "needs `sampler = \"collapsed\"`"
+  } else if (q > 10) {
+    "enumerates 2^q patterns and needs q <= 10"
+  }
+  if (is.null(why)) return(priors)
+  if (isTRUE(priors$pattern_explicit)) {
+    stop(sprintf("The \"%s\" pattern prior %s.", pat, why), call. = FALSE)
+  }
+  message(sprintf("Using pattern = \"paper\": the default \"size\" pattern prior %s.", why))
+  priors$pattern <- "paper"
+  priors
 }
 
 check_iterations <- function(n_iter, burnin, thin) {
@@ -252,7 +272,7 @@ init_state <- function(dat, pr, init) {
   list(b = b, B = B, W = dat$XtY - dat$XtX %*% B, Sigma = Sigma, Omega = solve(Sigma),
        omega = omega, alpha = alpha, gamma = gamma, d = d, chi = rep(0, p),
        pi_gamma = as.numeric(stats::pnorm(dat$AMAT %*% d)), s2 = s2, pi_alpha = 0.5,
-       pi_omega = 0.5)
+       pi_omega = 0.5, w = rep(1 / q, q), rb_sum = matrix(0, 0, 0), rb_n = 0)
 }
 
 # ---------------------------------------------------------------------------
@@ -308,6 +328,7 @@ bind_draws <- function(runs) {
               d = do.call(rbind, lapply(dl, `[[`, "d")),
               s2 = unlist(lapply(dl, `[[`, "s2")), pi_alpha = unlist(lapply(dl, `[[`, "pi_alpha")),
               pi_omega = unlist(lapply(dl, `[[`, "pi_omega")),
+              size_prob = do.call(rbind, lapply(dl, `[[`, "size_prob")),
               loglik = unlist(lapply(dl, `[[`, "loglik")),
               chain = rep(seq_along(dl), vapply(dl, function(x) length(x$s2), numeric(1))))
   if (!is.null(dl[[1]]$b)) out$b <- cat3("b")
@@ -323,7 +344,18 @@ name_draws <- function(draws, dat) {
   colnames(draws$alpha) <- levels(dat$group)
   colnames(draws$gamma) <- pn
   colnames(draws$d) <- if (ncol(draws$d) == 2) c("d0", "d1") else "d0"
+  if (!is.null(draws$size_prob)) colnames(draws$size_prob) <- seq_len(ncol(draws$size_prob))
   draws
+}
+
+# Rao-Blackwellised pattern probabilities pooled over chains (pattern models):
+# p x 2^q, column c + 1 is the pattern with bit pattern c (column 1 = excluded).
+pattern_rb <- function(states, dat) {
+  n <- sum(vapply(states, function(s) if (is.null(s$rb_n)) 0 else s$rb_n, numeric(1)))
+  if (n == 0 || !length(states[[1]]$rb_sum)) return(NULL)
+  out <- Reduce(`+`, lapply(states, `[[`, "rb_sum")) / n
+  dimnames(out) <- list(dat$predictor_names, c("none", subset_labels(dat$trait_names)))
+  out
 }
 
 build_fit <- function(runs, dat, settings, call, keep_data) {
@@ -336,6 +368,7 @@ build_fit <- function(runs, dat, settings, call, keep_data) {
                              y_center = dat$y_center),
               suff = dat[c("n", "p", "q", "XtX", "XtY", "YtY", "AMAT", "group0", "G")],
               data = if (keep_data) list(X = dat$X, Y = dat$Y) else NULL)
+  fit$pattern_rb <- pattern_rb(states, dat)
   class(fit) <- "mvbash"
   fit
 }
@@ -373,7 +406,15 @@ update.mvbash <- function(object, n_iter = 1000, priors = NULL, append = TRUE, c
   dat$trait_names <- object$trait_names
   dat$group <- object$group
   pr <- resolve_priors(settings$priors, dat$q, ncol(dat$AMAT))
+  if (pr$pattern != pattern_code(object$settings$priors)) {
+    stop("`update()` cannot change the pattern prior; refit with mvbash().", call. = FALSE)
+  }
   n_chains <- length(object$state)
+  if (!append) object$state <- lapply(object$state, function(s) {
+    s$rb_sum <- matrix(0, 0, 0)
+    s$rb_n <- 0
+    s
+  })
   seeds <- if (n_chains > 1) sample.int(.Machine$integer.max, n_chains) else NULL
   t0 <- proc.time()[["elapsed"]]
   runs <- run_chains(dat, pr, settings, NULL, seeds, cores, verbose, states = object$state,
@@ -399,6 +440,7 @@ update.mvbash <- function(object, n_iter = 1000, priors = NULL, append = TRUE, c
                    d = rb(old$d, new$d), s2 = cv(old$s2, new$s2),
                    pi_alpha = cv(old$pi_alpha, new$pi_alpha),
                    pi_omega = cv(old$pi_omega, new$pi_omega), loglik = cv(old$loglik, new$loglik),
+                   size_prob = if (!is.null(old$size_prob)) rb(old$size_prob, new$size_prob),
                    chain = cv(old$chain, new$chain))
     if (!is.null(old$b) && !is.null(new$b)) merged$b <- cat3(old$b, new$b)
     object$draws <- merged
@@ -409,6 +451,7 @@ update.mvbash <- function(object, n_iter = 1000, priors = NULL, append = TRUE, c
     object$settings$burnin <- 0
   }
   object$state <- lapply(runs, `[[`, "state")
+  object$pattern_rb <- pattern_rb(object$state, dat)
   object$settings$priors <- settings$priors
   object$settings$runtime <- object$settings$runtime + proc.time()[["elapsed"]] - t0
   object

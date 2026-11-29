@@ -11,7 +11,9 @@ mvbash_priors(
   d_mean = c(0, 0),
   d_var = c(5, 5),
   Sigma_df = NULL,
-  Sigma_scale = NULL
+  Sigma_scale = NULL,
+  pattern = c("size", "paper", "independent"),
+  size_conc = 1
 )
 }
 \arguments{
@@ -34,6 +36,12 @@ predictors.}
 \item{Sigma_df, Sigma_scale}{Degrees of freedom \eqn{\nu_0} and scale matrix
 \eqn{\Psi} of the inverse Wishart prior on \eqn{\Sigma}. \code{NULL} gives the
 paper's choice \eqn{IW(q, I_q)}.}
+
+\item{pattern}{Prior on the trait pattern of a predictor: \code{"size"}
+(default), \code{"paper"} or \code{"independent"}; see Pattern priors.}
+
+\item{size_conc}{Concentration \eqn{c} of the Dirichlet prior on the size
+weights (\code{pattern = "size"} only).}
 }
 \value{
 A list of class \code{mvbash_priors}.
@@ -56,11 +64,48 @@ annotation \eqn{A_{gj}} (equation 9 of the paper). Without annotations
 (\code{A = NULL} in \code{\link[=mvbash]{mvbash()}}) only the intercept \eqn{d_0} is used, so
 \eqn{\pi^{(\gamma)} = \Phi(d_0)} is shared too.
 }
-\details{
+\section{Pattern priors}{
+
+\code{pattern = "paper"} is the model above: a predictor is included when
+\eqn{\gamma_{gj} = 1} and at least one \eqn{\omega_{gj,k} = 1}. The other
+two choices, including the default \code{"size"}, put the prior on the trait
+pattern \eqn{z_{gj} \in \{0,1\}^q} of a predictor directly
+(\code{docs/derivations.md}, section 2b):
+\deqn{P(z_{gj} = 0) = 1 - \pi^{(\gamma)}_{gj}, \qquad
+  P(z_{gj} = M) = \pi^{(\gamma)}_{gj}\, p(M) \quad (M \ne \emptyset),}
+so \eqn{\gamma_{gj}} is exactly the inclusion indicator and the probit
+layer acts on inclusion. \code{p(M)} is
+\itemize{
+\item \code{"independent"}: \eqn{\pi_\omega^{|M|}(1-\pi_\omega)^{q-|M|} /
+  (1 - (1-\pi_\omega)^q)}, the paper's pattern prior given inclusion;
+\item \code{"size"}: \eqn{w_{|M|} / \binom{q}{|M|}} with
+\eqn{w \sim Dirichlet(c, \dots, c)}, \eqn{c} = \code{size_conc}. Patterns of
+the same size are equally likely, and the model learns how many traits
+causal predictors tend to act on.
+}
+
+\code{"size"} is the default. In simulations from the paper's heterogeneous
+designs (\code{legacy/sim/benchmark_patterns.md} in the source repository) it
+recovered the exact trait subset 4.7 points more often than \code{"paper"}, and
+its subset probabilities were better calibrated. Its weights learn slowly
+from a few causal predictors, though. When every causal predictor acts on
+all traits and \eqn{q} is large, \code{"paper"} or \code{"independent"} did better
+(by 4 to 8 points at \eqn{q = 6}). Predictor-level selection was the same
+under all three.
+
+Both are sampled by drawing each \eqn{z_{gj}} from all \eqn{2^q} patterns
+at once, and the fit keeps Rao-Blackwellised pattern probabilities
+(\code{fit$pattern_rb}), which \code{\link[=best_subset]{best_subset()}} and \code{\link[=subset_pip]{subset_pip()}} use. They need
+the collapsed sampler and \eqn{q \le 10}. If the default \code{"size"} cannot be
+used (\code{sampler = "conditional"} or \eqn{q > 10}), \code{\link[=mvbash]{mvbash()}} falls back to
+\code{"paper"} with a message. If \code{"size"} or \code{"independent"} was chosen
+explicitly, it stops instead.
+
 Singleton groups have \eqn{\alpha_g} fixed at 1 (Remark 7 of the paper:
 for a singleton \eqn{\alpha_g} and \eqn{\gamma_{gj}} play the same role) and
 do not enter the update of \eqn{\pi^{(\alpha)}}.
 }
+
 \examples{
 mvbash_priors()
 mvbash_priors(s2 = c(1, 0.05), d_mean = c(0, 0.5))

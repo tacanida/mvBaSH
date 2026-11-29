@@ -74,6 +74,45 @@ $p(s^2)\propto 1/s^2$ of version 1.0. [M] uses $IG(1,\nu)$ with $\nu$ chosen
 by Monte Carlo EM, which is available as `mcem_nu()`. See §7 for why this
 choice matters.
 
+## 2b. Pattern priors (`mvbash_priors(pattern = "independent" | "size")`)
+
+`"size"` is the default. `"paper"` is the model of §2.
+
+In §2 a predictor is included when $\gamma_j=1$ and $\omega_{j\cdot}\ne0$.
+The two pattern priors instead put the prior on the trait pattern
+$z_j\in\{0,1\}^q$ of each predictor directly (within a group with
+$\alpha_{g(j)}=1$):
+
+$$
+P(z_j=\emptyset)=1-\pi^{(\gamma)}_j,\qquad P(z_j=M)=\pi^{(\gamma)}_j\,p(M)\quad(M\ne\emptyset),
+\qquad \textstyle\sum_{M\ne\emptyset}p(M)=1.
+$$
+
+The state keeps $\gamma_j=1(z_j\ne\emptyset)$ and $\omega_{j\cdot}=z_j$, so
+$\omega_{j\cdot}=0$ whenever $\gamma_j=0$. The pattern prior given inclusion is
+
+* **independent:**
+  $p(M)=\pi_\omega^{|M|}(1-\pi_\omega)^{q-|M|}/\{1-(1-\pi_\omega)^q\}$, with
+  $\pi_\omega\sim Beta(a_\omega,b_\omega)$. This is the paper's pattern
+  prior given inclusion. The difference from §2 is the prior probability of
+  inclusion: $\pi^{(\gamma)}_j$ here, but
+  $\pi^{(\gamma)}_j\{1-(1-\pi_\omega)^q\}$ in §2.
+* **size:** $p(M)=w_{|M|}/\binom{q}{|M|}$ with
+  $w\sim Dirichlet(c,\dots,c)$ over the sizes $1..q$. Patterns of the same
+  size are equally likely, and the size distribution is learned.
+
+There are two consequences:
+
+* $\gamma_j$ is now the inclusion indicator, so the probit layer (§4.8) acts
+  on inclusion itself.
+* The redundant state ($\gamma_j=1$, $\omega_{j\cdot}=0$), which is
+  indistinguishable from $\gamma_j=0$ in the likelihood, no longer exists.
+
+In §2, the self-reinforcing, slow-mixing $\pi^{(\omega)}$ gave an
+over-dispersed effective prior on patterns that favoured sizes 1 and $q$
+(`legacy/sim/diagnose_subsets.md`, section 3). The size prior instead models
+the size distribution explicitly.
+
 ## 3. Joint posterior
 
 $$
@@ -182,6 +221,46 @@ $\alpha_{g(j)}\gamma_j=0$, $\omega_{jk}$ does not enter the likelihood and is
 drawn from its prior. The step ends by drawing $b_j$ from §4.1 under the new
 $z_j$. `block_lml_cpp()` is checked against the exact Gaussian marginal of
 $\mathrm{vec}(Y)$ in the tests.
+
+### 4.2b Joint pattern step (pattern priors)
+
+With $b_j$ integrated out, let $M$ be a pattern, $I$ its complement, and
+$V=s^2\Sigma$ the slab covariance. Integrating $b_{j,I}$ out of the prior
+leaves $b_{j,M}\sim N(0,V_{MM})$, and the likelihood involves only
+$b_{j,M}$, through $b_{j,M}^\top h_M-\frac12c_j\,b_{j,M}^\top\Omega_{MM}b_{j,M}$
+with $h=\Omega r$. So
+
+$$
+\ell_j(M)=\tfrac12h_M^\top P_M^{-1}h_M-\tfrac12\log|P_M|-\tfrac12\log|V_{MM}|,\qquad
+P_M=c_j\Omega_{MM}+V_{MM}^{-1},
+$$
+
+with $\ell_j(\emptyset)=0$. This equals the $q\times q$ form of §4.2, and the
+tests check it against that form. Only $|M|\times|M|$ systems are needed, and
+$V_{MM}^{-1}$, $\log|V_{MM}|$ and $\Omega_{MM}$ are computed once per sweep
+for all $2^q-1$ patterns. For a predictor in a group with $\alpha_{g(j)}=1$:
+
+$$
+P(z_j=\emptyset\mid\cdot)\propto1-\pi^{(\gamma)}_j,\qquad
+P(z_j=M\mid\cdot)\propto\pi^{(\gamma)}_j\,p(M)\,e^{\ell_j(M)}.
+$$
+
+$z_j$ is drawn from these $2^q$ probabilities with one uniform, and then
+$b_j$ is drawn as in §4.1. This is the same "marginalize, then draw $b_j$"
+argument as §4.2, with the whole pattern as one block. In a group with
+$\alpha_{g(j)}=0$, $z_j$ is drawn from its prior.
+
+**Rao–Blackwellised pattern probabilities.** The normalised probabilities
+above are the exact conditional distribution of $z_j$ given the rest of the
+state. For $\alpha_{g(j)}=0$ the conditional puts mass 1 on $\emptyset$
+(as far as $B$ is concerned). Their average over post-burn-in iterations
+estimates $P(z_j=M\mid Y)$ with less Monte Carlo error than the frequency of
+$M$ among the draws. The sampler keeps the running sum (`state$rb_sum`,
+`state$rb_n`), so `update()` and several chains combine correctly, and
+`fit$pattern_rb` holds the average.
+
+Cost: $\sum_k\binom qk O(k^3)$ per predictor, which is modest for
+$q\le 6$. Pattern priors are limited to $q\le10$.
 
 ### 4.3 Collapsed group step: $(\alpha_g, b_S)$ for a group $S$
 
@@ -344,6 +423,35 @@ $(\gamma_j=1,\omega_{j\cdot}=0)$ is indistinguishable from $\gamma_j=0$ in
 the likelihood, and it is the main reason $\pi^{(\omega)}$ still mixes more
 slowly than $s^2$.
 
+### 4.8c, 4.9c Probit and pattern hyperparameters (pattern priors)
+
+For pattern priors, $\gamma_j$ enters the likelihood whenever
+$\alpha_{g(j)}=1$. The variables that do not enter it are
+$(\gamma_j,\omega_{j\cdot})$ for $\alpha_{g(j)}=0$. They are always
+integrated out, whatever `collapse_hyper` is (§4.5b still follows that
+flag):
+
+1. **Probit.** Draw $(\xi,d)$ as in §4.8 from the predictors with
+   $\alpha_{g(j)}=1$ only.
+2. **Pattern hyperparameters**, from the included predictors $\mathcal I$
+   ($\alpha_{g(j)}\gamma_j=1$) only:
+   * *independent:* the conditional density of $\pi_\omega$ is proportional
+     to $Beta(a_\omega+n_1,\ b_\omega+n_0)\times\{1-(1-\pi_\omega)^q\}^{-|\mathcal I|}$.
+     Here $n_1$ counts the selected traits over $\mathcal I$ and
+     $n_0=q|\mathcal I|-n_1$. The sampler takes five independence
+     Metropolis–Hastings steps with the Beta factor as the proposal, so the
+     acceptance ratio is
+     $\{(1-(1-\pi_\omega)^q)/(1-(1-\pi_\omega^\ast)^q)\}^{|\mathcal I|}$.
+   * *size:* $w\sim Dirichlet(c+n_1,\dots,c+n_q)$, where $n_k$ is the
+     number of included patterns of size $k$. `pi_omega` then records
+     $\sum_kk\,w_k/q$, the mean share of traits per included predictor.
+3. **Excluded groups.** For $\alpha_{g(j)}=0$, redraw $\xi_j\sim N(\mathbf A_jd,1)$,
+   $\gamma_j=1(\xi_j>0)$, and $z_j\sim p(M)$ if $\gamma_j=1$.
+
+Steps 1 and 2 are conditionally independent given the included-group
+predictors. Step 3 is an exact draw of the integrated-out variables given
+the new hyperparameters. Together they are one exact block update.
+
 ### 4.10 Sweep order and validity
 
 Both samplers run the selection block (below), then $s^2$, $\Sigma$,
@@ -421,6 +529,17 @@ Measured per-iteration times (`legacy/sim/benchmark_speed.R`):
 4. **Sampler agreement.** The conditional sampler mixes too slowly in the
    joint Geweke chain for a sharp test. Its posterior agrees with the
    collapsed sampler's on fixed data (1.6M draws each, all $|z|<1.7$).
+5. **Collapsed hyperparameters and pattern priors.**
+   * The C++ and R reference sweeps agree for every combination of
+     `collapse_hyper`, the pattern prior and the large-group fallback. For
+     pattern priors the reference evaluates each pattern through the full
+     $q\times q$ system and the C++ through the reduced one of §4.2b. The two
+     are also compared directly.
+   * Geweke tests pass with the collapsed hyperparameter steps, for both
+     samplers, and for the independent and size pattern priors, including
+     the large-group fallback.
+   * The Rao–Blackwellised pattern probabilities agree with the pattern
+     frequencies of a long run.
 
 ## 7. Sensitivity to the $s^2$ prior
 
@@ -453,6 +572,11 @@ EM for $\nu$ in $IG(1,\nu)$: $\nu^{(m)}=1/E_{\nu^{(m-1)}}[s^{-2}\mid Y]$
   with $\mathrm{mean}(1-PIP)\le\alpha$. Version 1.0 picked the grid threshold
   whose BFDR was *closest* to $\alpha$, which can exceed it.
 * **Subset PIP** ([M] eq. 12): $P(\beta_{jk}\ne0\ \forall k\in M\mid Y)$.
+* **Pattern probabilities.** With a pattern prior, `subset_pip()` and
+  `best_subset()` use the Rao–Blackwellised probabilities of §4.2b
+  (`estimator = "auto"`). `"freq"` uses the frequencies of the stored draws.
+  `fit$draws$size_prob` holds $P(|z_j|=k\mid z_j\ne\emptyset)$ for each draw,
+  under every model. `"bayes_factor"` divides by its average.
 * **Best subset.** `best_subset()` offers `"map"` (posterior mode of the
   support pattern, the Bayes rule for exact recovery; default),
   `"bayes_factor"`, `"median"`, and `"permutation"` (Algorithm 1 of [M], with

@@ -22,6 +22,25 @@ ref_lml <- function(g) 0.5 * g$quad - 0.5 * g$logdet
 
 ref_draw <- function(g) g$mean + backsolve(g$U, stats::rnorm(nrow(g$U)))
 
+ref_bits <- function(m, q) as.numeric(bitwAnd(m, 2^(seq_len(q) - 1)) > 0)
+
+# log p(M | z != 0) for the non-empty patterns M = 1..2^q - 1 (section 2b).
+ref_pattern_logprior <- function(pattern, pi_omega, w, q) {
+  k <- vapply(seq_len(2^q - 1), function(m) sum(ref_bits(m, q)), numeric(1))
+  if (pattern == 1) {
+    k * log(pi_omega) + (q - k) * log1p(-pi_omega) - log(1 - (1 - pi_omega)^q)
+  } else {
+    log(w[k]) - lchoose(q, k)
+  }
+}
+
+# Inverse-CDF categorical draw with one uniform; returns the 0-based index.
+ref_categorical <- function(prob) {
+  u <- stats::runif(1)
+  m <- which(u < cumsum(prob))[1]
+  if (is.na(m)) length(prob) - 1L else m - 1L
+}
+
 # Full Gaussian log-likelihood of Y given B and Sigma (up to a constant).
 ref_loglik_B <- function(X, Y, B, Omega) {
   E <- Y - X %*% B
@@ -78,6 +97,12 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   alpha <- st$alpha
   gamma <- st$gamma
   omega <- st$omega
+  pattern <- if (is.null(pr$pattern)) 0L else pr$pattern
+  w <- if (is.null(st$w)) rep(1 / q, q) else st$w
+  if (pattern > 0) {
+    if (sampler != "collapsed") stop("Pattern priors need the collapsed sampler.")
+    lprior <- ref_pattern_logprior(pattern, st$pi_omega, w, q)
+  }
 
   if (sampler == "collapsed") {
     lml0 <- -0.5 * (as.numeric(determinant(Om)$modulus) - q * log(s2))
@@ -112,7 +137,23 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
       cj <- sum(X[, j]^2)
       sys <- function(z) ref_gauss(cj * Om * outer(z, z) + Om / s2, z * as.numeric(Om %*% r))
       om <- omega[j, ]
-      if (aj == 0) {
+      if (pattern > 0) {
+        # Section 4.2b, through the full q x q system as a check on the C++.
+        if (aj == 0) {
+          gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
+          om <- rep(0, q)
+          if (gamma[j] == 1) om <- ref_bits(ref_categorical(c(0, exp(lprior))), q)
+        } else {
+          pg <- st$pi_gamma[j]
+          lw <- c(log1p(-pg), vapply(seq_len(2^q - 1), function(m) {
+            log(pg) + lprior[m] + ref_lml(sys(ref_bits(m, q))) - lml0
+          }, numeric(1)))
+          pw <- exp(lw - max(lw))
+          m <- ref_categorical(pw / sum(pw))
+          gamma[j] <- as.numeric(m > 0)
+          om <- ref_bits(m, q)
+        }
+      } else if (aj == 0) {
         gamma[j] <- ref_bern(ref_logit(st$pi_gamma[j]))
         for (k in seq_len(q)) om[k] <- ref_bern(ref_logit(st$pi_omega))
       } else {
@@ -216,8 +257,14 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   pi_alpha <- stats::rbeta(1, pr$pi_alpha[1] + sum(alpha[nonsingle]),
                            pr$pi_alpha[2] + sum(1 - alpha[nonsingle]))
   # Probit layer (section 4.8; 4.8b with collapse).
-  cl2 <- bitwAnd(collapse, 2L) > 0
-  on <- if (cl2) alpha[group0 + 1L] != 0 & rowSums(omega != 0) > 0 else rep(TRUE, p)
+  cl2 <- bitwAnd(collapse, 2L) > 0 && pattern == 0
+  on <- if (pattern > 0) {
+    alpha[group0 + 1L] != 0
+  } else if (cl2) {
+    alpha[group0 + 1L] != 0 & rowSums(omega != 0) > 0
+  } else {
+    rep(TRUE, p)
+  }
   mu <- as.numeric(AMAT %*% st$d)
   chi <- st$chi
   for (j in seq_len(p)) {
@@ -239,13 +286,42 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
   P <- crossprod(Aon) + diag(1 / pr$d_var, ncol(AMAT))
   d <- ref_draw(ref_gauss(P, pr$d_mean / pr$d_var + as.numeric(crossprod(Aon, chi[on]))))
   eta <- as.numeric(AMAT %*% d)
-  for (j in which(!on)) {
-    chi[j] <- eta[j] + stats::rnorm(1)
-    gamma[j] <- as.numeric(chi[j] > 0)
+  if (pattern == 0) {
+    for (j in which(!on)) {
+      chi[j] <- eta[j] + stats::rnorm(1)
+      gamma[j] <- as.numeric(chi[j] > 0)
+    }
   }
   pi_gamma <- as.numeric(stats::pnorm(eta))
-  # pi_omega (section 4.9; 4.9b with collapse).
-  if (cl2) {
+  pi_omega <- st$pi_omega
+  if (pattern > 0) {
+    # Pattern hyperparameters from the included predictors (section 4.9c).
+    inc <- which(alpha[group0 + 1L] * gamma != 0)
+    if (pattern == 1) {
+      n1 <- sum(omega[inc, ])
+      n0 <- length(inc) * q - n1
+      for (it in 1:5) {
+        prop <- stats::rbeta(1, pr$pi_omega[1] + n1, pr$pi_omega[2] + n0)
+        lu <- log(stats::runif(1))
+        if (!(prop > 0 && prop < 1)) next
+        la <- length(inc) * (log(1 - (1 - pi_omega)^q) - log(1 - (1 - prop)^q))
+        if (lu < la) pi_omega <- prop
+      }
+    } else {
+      cnt <- tabulate(rowSums(omega[inc, , drop = FALSE]), q)
+      for (k in seq_len(q)) w[k] <- stats::rgamma(1, pr$size_conc + cnt[k], 1)
+      w <- w / sum(w)
+      pi_omega <- sum(seq_len(q) * w) / q
+    }
+    # Predictors of excluded groups from their prior (section 4.9c).
+    lprior <- ref_pattern_logprior(pattern, pi_omega, w, q)
+    for (j in which(alpha[group0 + 1L] == 0)) {
+      chi[j] <- eta[j] + stats::rnorm(1)
+      gamma[j] <- as.numeric(chi[j] > 0)
+      omega[j, ] <- 0
+      if (gamma[j] == 1) omega[j, ] <- ref_bits(ref_categorical(c(0, exp(lprior))), q)
+    }
+  } else if (cl2) {
     rows <- alpha[group0 + 1L] * gamma != 0
     pi_omega <- stats::rbeta(1, pr$pi_omega[1] + sum(omega[rows, ]),
                              pr$pi_omega[2] + sum(1 - omega[rows, ]))
@@ -256,5 +332,5 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
 
   list(b = b, B = B, W = crossprod(X, Y - X %*% B), Sigma = Sigma, Omega = Om, omega = omega,
        alpha = alpha, gamma = gamma, d = d, chi = chi, pi_gamma = pi_gamma, s2 = s2,
-       pi_alpha = pi_alpha, pi_omega = pi_omega)
+       pi_alpha = pi_alpha, pi_omega = pi_omega, w = w)
 }

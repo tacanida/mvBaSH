@@ -20,7 +20,7 @@ geweke_setup <- function(seed = 11) {
   dat$XtX <- crossprod(X)
   pri <- mvbash_priors(s2 = c(6, 2), pi_alpha = c(2, 2), pi_omega = c(2, 2), d_mean = c(0, .5),
                        d_var = c(.5, .5), Sigma_df = q + 8,
-                       Sigma_scale = 7 * matrix(c(1, .8, .8, 1), 2))
+                       Sigma_scale = 7 * matrix(c(1, .8, .8, 1), 2), pattern = "paper")
   list(dat = dat, pr = mvbash:::resolve_priors(pri, q, 2), n = n, p = p, q = q, X = X)
 }
 
@@ -137,4 +137,75 @@ test_that("conditional and collapsed samplers agree on a fixed data set", {
     sqrt(apply(res[[1]], 2, var) / 4 + apply(res[[2]], 2, var) / 4 + 1e-12)
   expect_lt(max(abs(z)), 5, label = paste(names(z), round(z, 2), collapse = " "))
   expect_lt(max(abs(colMeans(res[[1]]) - colMeans(res[[2]]))), 0.03)
+})
+
+# Geweke test for the pattern priors (section 2b). The prior draw follows the
+# pattern model: gamma_j ~ Ber(pi_gamma_j), and an included predictor draws its
+# pattern from p(M | z != 0).
+geweke_pattern <- function(pattern, seed, M = 30000, max_block = 400L) {
+  g <- geweke_setup(seed)
+  g$pr$pattern <- if (pattern == "independent") 1L else 2L
+  g$pr$size_conc <- 1.5
+  dat <- g$dat; pr <- g$pr; X <- g$X; n <- g$n; p <- g$p; q <- g$q
+  G <- dat$G; g1 <- dat$group0 + 1; single <- tabulate(g1, G) == 1
+  prior_draw <- function() {
+    s2 <- 1 / rgamma(1, pr$s2[1], pr$s2[2])
+    Sigma <- solve(rWishart(1, pr$Sigma_df, solve(pr$Sigma_scale))[, , 1])
+    pa <- rbeta(1, 2, 2); d <- rnorm(2, pr$d_mean, sqrt(pr$d_var))
+    pg <- pnorm(drop(dat$AMAT %*% d)); alpha <- rbinom(G, 1, pa); alpha[single] <- 1
+    gamma <- rbinom(p, 1, pg)
+    if (pattern == "independent") {
+      po <- rbeta(1, 2, 2); w <- rep(1 / q, q)
+      pat <- function() repeat { z <- rbinom(q, 1, po); if (any(z == 1)) return(z) }
+    } else {
+      w <- rgamma(q, pr$size_conc); w <- w / sum(w); po <- sum(seq_len(q) * w) / q
+      pat <- function() { z <- rep(0, q); z[sample.int(q, sample.int(q, 1, prob = w))] <- 1; z }
+    }
+    omega <- matrix(0, p, q)
+    for (j in which(gamma == 1)) omega[j, ] <- pat()
+    b <- matrix(rnorm(p * q), p, q) %*% chol(s2 * Sigma)
+    list(b = b, B = omega * (alpha[g1] * gamma) * b, Sigma = Sigma, Omega = solve(Sigma),
+         omega = omega, alpha = alpha, gamma = gamma, d = d, chi = rep(0, p), pi_gamma = pg,
+         s2 = s2, pi_alpha = pa, pi_omega = po, w = w)
+  }
+  tf <- function(st) c(s2 = st$s2, pa = st$pi_alpha, po = st$pi_omega, w1 = st$w[1],
+                       d0 = st$d[1], d1 = st$d[2], S12 = st$Sigma[1, 2],
+                       z = mean(st$B != 0), al = sum(st$alpha), ga = sum(st$gamma),
+                       full = sum(rowSums(st$omega) == q), B11 = st$B[1, 1],
+                       B11sq = st$B[1, 1]^2, bxx = sum(st$b[, 1] * st$b[, 2]),
+                       sumB2 = sum(st$B^2))
+  mc <- t(replicate(M, tf(prior_draw())))
+  st <- prior_draw()
+  out <- matrix(NA, M, ncol(mc))
+  for (i in seq_len(M)) {
+    Y <- X %*% st$B + matrix(rnorm(n * q), n, q) %*% chol(st$Sigma)
+    dat$Y <- Y; dat$XtY <- crossprod(X, Y); dat$YtY <- crossprod(Y)
+    st$W <- dat$XtY - dat$XtX %*% st$B
+    st <- cpp_sweeps(dat, st, pr, "collapsed", max_block = max_block, collapse = 3L)$state
+    out[i, ] <- tf(st)
+  }
+  bm_se <- function(x, nb = 50) {
+    m <- matrix(x[seq_len(nb * (length(x) %/% nb))], ncol = nb)
+    sd(colMeans(m)) / sqrt(nb)
+  }
+  z <- (colMeans(out) - colMeans(mc)) / sqrt(apply(mc, 2, var) / M + apply(out, 2, bm_se)^2)
+  z[is.finite(z)]
+}
+
+test_that("Geweke test passes for the independent pattern prior", {
+  skip_on_cran()
+  z <- geweke_pattern("independent", 21)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for the size pattern prior", {
+  skip_on_cran()
+  z <- geweke_pattern("size", 22)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
+})
+
+test_that("Geweke test passes for the size pattern prior with the large-group fallback", {
+  skip_on_cran()
+  z <- geweke_pattern("size", 23, max_block = 2L)
+  expect_lt(max(abs(z)), 3.5, label = paste(names(z), round(z, 2), collapse = " "))
 })

@@ -71,11 +71,66 @@ test_that("collapse_hyper selects the hyperparameter updates and survives update
   expect_equal(unname(g0$draws$s2[31:40]), as.numeric(r0$draws$s2))
 })
 
+test_that("pattern priors fit, keep RB pattern probabilities and update them", {
+  set.seed(3)
+  X <- matrix(rnorm(100 * 6), 100, 6)
+  Y <- X[, 1:2] %*% matrix(c(1.5, 0, 0, 1.5, 0, 1.2), 2) + matrix(rnorm(300), 100, 3)
+  expect_error(mvbash_priors(pattern = "foo"))
+  expect_error(mvbash_priors(size_conc = 0), "size_conc")
+  pr <- mvbash_priors(pattern = "size")
+  expect_output(print(pr), "Dirichlet")
+  expect_equal(mvbash_priors()$pattern, "size")
+  expect_false(mvbash_priors()$pattern_explicit)
+  # The default falls back to "paper" where "size" cannot be used.
+  expect_message(fc <- mvbash(Y, X, sampler = "conditional", n_iter = 20, burnin = 5),
+                 "Using pattern = \"paper\"")
+  expect_equal(fc$settings$priors$pattern, "paper")
+  expect_null(fc$pattern_rb)
+  expect_error(mvbash(Y, X, priors = pr, sampler = "conditional", n_iter = 20, burnin = 5),
+               "collapsed")
+  expect_error(mvbash(matrix(rnorm(100 * 11), 100, 11), X, priors = pr, n_iter = 20, burnin = 5),
+               "q <= 10")
+  f <- mvbash(Y, X, priors = pr, n_iter = 300, burnin = 100, n_chains = 2, seed = 1)
+  expect_equal(dim(f$pattern_rb), c(6, 8))
+  expect_equal(unname(rowSums(f$pattern_rb)), rep(1, 6), tolerance = 1e-10)
+  expect_equal(colnames(f$pattern_rb)[1:3], c("none", "y1", "y2"))
+  expect_equal(dim(f$draws$size_prob), c(400, 3))
+  expect_equal(unname(rowSums(f$draws$size_prob)), rep(1, 400), tolerance = 1e-10)
+  expect_output(print(f), "pattern prior")
+  bs <- best_subset(f, predictors = 1:2)
+  expect_equal(bs$best_subset, c("y1", "y2+y3"))
+  expect_equal(unname(attr(bs, "prob")[1, ]),
+               unname(f$pattern_rb[1, -1] / (1 - f$pattern_rb[1, 1])))
+  bf <- best_subset(f, predictors = 1:2, estimator = "freq")
+  expect_false(isTRUE(all.equal(attr(bf, "prob"), attr(bs, "prob"))))
+  expect_no_error(best_subset(f, predictors = 1:2, method = "bayes_factor"))
+  sp <- subset_pip(f, predictors = 1:2)
+  expect_equal(unname(sp[1, "y1"]), unname(sum(f$pattern_rb[1, c(2, 4, 6, 8)])))
+  # update() adds to the running sums; append = FALSE restarts them.
+  g <- update(f, n_iter = 100)
+  n_old <- vapply(f$state, `[[`, numeric(1), "rb_n")
+  n_new <- vapply(g$state, `[[`, numeric(1), "rb_n")
+  expect_equal(n_new, n_old + 100)
+  expect_equal(dim(g$draws$size_prob), c(600, 3))
+  h <- update(f, n_iter = 50, append = FALSE)
+  expect_equal(vapply(h$state, `[[`, numeric(1), "rb_n"), c(50, 50))
+  expect_error(update(f, n_iter = 10, priors = mvbash_priors(pattern = "paper")), "pattern prior")
+  fi <- mvbash(Y, X, priors = mvbash_priors(pattern = "independent"), n_iter = 200, burnin = 50)
+  expect_equal(dim(fi$pattern_rb), c(6, 8))
+  fp <- mvbash(Y, X, n_iter = 200, burnin = 50, priors = mvbash_priors(pattern = "paper"))
+  expect_null(fp$pattern_rb)
+  expect_error(subset_pip(fp, predictors = 1, estimator = "rb"), "Rao-Blackwellised")
+  # The paper model's implied size distribution is a truncated binomial.
+  po <- fp$draws$pi_omega[1]
+  expect_equal(unname(fp$draws$size_prob[1, ]), dbinom(1:3, 3, po) / (1 - (1 - po)^3))
+})
+
 test_that("thinning and the conditional sampler work", {
   set.seed(3)
   X <- matrix(rnorm(30 * 5), 30, 5)
   Y <- matrix(rnorm(60), 30, 2)
-  f <- mvbash(Y, X, n_iter = 50, burnin = 10, thin = 4, sampler = "conditional", init = "empty")
+  f <- suppressMessages(mvbash(Y, X, n_iter = 50, burnin = 10, thin = 4, sampler = "conditional",
+                               init = "empty"))
   expect_equal(length(f$draws$s2), 10)
   expect_output(print(f), "conditional sampler")
 })

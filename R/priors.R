@@ -17,6 +17,40 @@
 #' (`A = NULL` in [mvbash()]) only the intercept \eqn{d_0} is used, so
 #' \eqn{\pi^{(\gamma)} = \Phi(d_0)} is shared too.
 #'
+#' @section Pattern priors:
+#' `pattern = "paper"` is the model above: a predictor is included when
+#' \eqn{\gamma_{gj} = 1} and at least one \eqn{\omega_{gj,k} = 1}. The other
+#' two choices, including the default `"size"`, put the prior on the trait
+#' pattern \eqn{z_{gj} \in \{0,1\}^q} of a predictor directly
+#' (`docs/derivations.md`, section 2b):
+#' \deqn{P(z_{gj} = 0) = 1 - \pi^{(\gamma)}_{gj}, \qquad
+#'   P(z_{gj} = M) = \pi^{(\gamma)}_{gj}\, p(M) \quad (M \ne \emptyset),}
+#' so \eqn{\gamma_{gj}} is exactly the inclusion indicator and the probit
+#' layer acts on inclusion. `p(M)` is
+#' * `"independent"`: \eqn{\pi_\omega^{|M|}(1-\pi_\omega)^{q-|M|} /
+#'   (1 - (1-\pi_\omega)^q)}, the paper's pattern prior given inclusion;
+#' * `"size"`: \eqn{w_{|M|} / \binom{q}{|M|}} with
+#'   \eqn{w \sim Dirichlet(c, \dots, c)}, \eqn{c} = `size_conc`. Patterns of
+#'   the same size are equally likely, and the model learns how many traits
+#'   causal predictors tend to act on.
+#'
+#' `"size"` is the default. In simulations from the paper's heterogeneous
+#' designs (`legacy/sim/benchmark_patterns.md` in the source repository) it
+#' recovered the exact trait subset 4.7 points more often than `"paper"`, and
+#' its subset probabilities were better calibrated. Its weights learn slowly
+#' from a few causal predictors, though. When every causal predictor acts on
+#' all traits and \eqn{q} is large, `"paper"` or `"independent"` did better
+#' (by 4 to 8 points at \eqn{q = 6}). Predictor-level selection was the same
+#' under all three.
+#'
+#' Both are sampled by drawing each \eqn{z_{gj}} from all \eqn{2^q} patterns
+#' at once, and the fit keeps Rao-Blackwellised pattern probabilities
+#' (`fit$pattern_rb`), which [best_subset()] and [subset_pip()] use. They need
+#' the collapsed sampler and \eqn{q \le 10}. If the default `"size"` cannot be
+#' used (`sampler = "conditional"` or \eqn{q > 10}), [mvbash()] falls back to
+#' `"paper"` with a message. If `"size"` or `"independent"` was chosen
+#' explicitly, it stops instead.
+#'
 #' Singleton groups have \eqn{\alpha_g} fixed at 1 (Remark 7 of the paper:
 #' for a singleton \eqn{\alpha_g} and \eqn{\gamma_{gj}} play the same role) and
 #' do not enter the update of \eqn{\pi^{(\alpha)}}.
@@ -30,6 +64,10 @@
 #'   relative to the residual variance.
 #' @param pi_alpha,pi_omega Beta hyperparameters of \eqn{\pi^{(\alpha)}} and
 #'   \eqn{\pi^{(\omega)}}.
+#' @param pattern Prior on the trait pattern of a predictor: `"size"`
+#'   (default), `"paper"` or `"independent"`; see Pattern priors.
+#' @param size_conc Concentration \eqn{c} of the Dirichlet prior on the size
+#'   weights (`pattern = "size"` only).
 #' @param d_mean,d_var Prior means and variances of the probit coefficients
 #'   \eqn{(d_0, d_1)}. The paper sets the mean of \eqn{d_1} (\eqn{\mu_d}) to 0
 #'   in the real-data analysis; a positive value up-weights annotated
@@ -45,7 +83,13 @@
 #' @export
 mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1),
                           d_mean = c(0, 0), d_var = c(5, 5), Sigma_df = NULL,
-                          Sigma_scale = NULL) {
+                          Sigma_scale = NULL, pattern = c("size", "paper", "independent"),
+                          size_conc = 1) {
+  pattern_explicit <- !missing(pattern)
+  pattern <- match.arg(pattern)
+  if (!is.numeric(size_conc) || length(size_conc) != 1 || !(size_conc > 0)) {
+    stop("`size_conc` must be a positive number.", call. = FALSE)
+  }
   chk2 <- function(x, nm, pos = FALSE, nonneg = FALSE) {
     if (!is.numeric(x) || length(x) != 2 || anyNA(x)) {
       stop(sprintf("`%s` must be a numeric vector of length 2.", nm), call. = FALSE)
@@ -71,7 +115,9 @@ mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1)
     }
   }
   structure(list(s2 = s2, pi_alpha = pi_alpha, pi_omega = pi_omega, d_mean = d_mean,
-                 d_var = d_var, Sigma_df = Sigma_df, Sigma_scale = Sigma_scale),
+                 d_var = d_var, Sigma_df = Sigma_df, Sigma_scale = Sigma_scale,
+                 pattern = pattern, size_conc = size_conc,
+                 pattern_explicit = pattern_explicit),
             class = "mvbash_priors")
 }
 
@@ -81,7 +127,11 @@ print.mvbash_priors <- function(x, ...) {
   s2 <- if (all(x$s2 == 0)) "Jeffreys, p(s2) ~ 1/s2" else sprintf("IG(%g, %g)", x$s2[1], x$s2[2])
   cat("  s2        :", s2, "\n")
   cat(sprintf("  pi_alpha  : Beta(%g, %g)\n", x$pi_alpha[1], x$pi_alpha[2]))
-  cat(sprintf("  pi_omega  : Beta(%g, %g)\n", x$pi_omega[1], x$pi_omega[2]))
+  pat <- if (is.null(x$pattern)) "paper" else x$pattern
+  cat("  pattern   :", switch(pat, paper = "paper (gamma x independent omega)",
+                               independent = "independent omega given inclusion",
+                               size = sprintf("size, w ~ Dirichlet(%g)", x$size_conc)), "\n")
+  if (pat != "size") cat(sprintf("  pi_omega  : Beta(%g, %g)\n", x$pi_omega[1], x$pi_omega[2]))
   cat(sprintf("  d0, d1    : N(%g, %g), N(%g, %g)  [pi_gamma = Phi(d0 + d1 A)]\n",
               x$d_mean[1], x$d_var[1], x$d_mean[2], x$d_var[2]))
   df <- if (is.null(x$Sigma_df)) "q" else format(x$Sigma_df)
@@ -103,5 +153,11 @@ resolve_priors <- function(priors, q, r) {
   list(s2 = as.numeric(priors$s2), pi_alpha = as.numeric(priors$pi_alpha),
        pi_omega = as.numeric(priors$pi_omega), d_mean = as.numeric(priors$d_mean[seq_len(r)]),
        d_var = as.numeric(priors$d_var[seq_len(r)]), Sigma_df = as.numeric(df),
-       Sigma_scale = unname(as.matrix(Psi)))
+       Sigma_scale = unname(as.matrix(Psi)), pattern = pattern_code(priors),
+       size_conc = if (is.null(priors$size_conc)) 1 else as.numeric(priors$size_conc))
+}
+
+pattern_code <- function(priors) {
+  pat <- if (is.null(priors$pattern)) "paper" else priors$pattern
+  match(pat, c("paper", "independent", "size")) - 1L
 }

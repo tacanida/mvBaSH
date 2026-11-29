@@ -33,8 +33,9 @@ call the new functions and return their results, so the output is an
 }
 \details{
 \itemize{
-\item \code{f(X, Y, group, A, burnin, niter)} is \code{mvbash(Y, X, group, A, n_iter = burnin + niter, burnin = burnin, sampler = "conditional", priors = mvbash_priors(s2 = c(0, 0)))}, i.e. the sampler and \eqn{s^2} prior of the
-original code, with the corrected full conditionals.
+\item \code{f(X, Y, group, A, burnin, niter)} is \code{mvbash(Y, X, group, A, n_iter = burnin + niter, burnin = burnin, sampler = "conditional", priors = mvbash_priors(s2 = c(0, 0), pattern = "paper"))}, i.e. the model, sampler
+and \eqn{s^2} prior of the original code, with the corrected full
+conditionals.
 \item \code{f_extend(output, nupdate)} is \code{update(output, n_iter = nupdate)}.
 \item \code{get_pips(output)} is \code{\link[=pip]{pip()}} and \code{pos_med(output)} is \code{\link[=coef.mvbash]{coef.mvbash()}}.
 }

@@ -9,3 +9,7 @@ block_lml_cpp <- function(data, state, S1, ZS) {
     .Call(`_mvbash_block_lml_cpp`, data, state, S1, ZS)
 }
 
+pattern_lml_cpp <- function(data, state, j1) {
+    .Call(`_mvbash_pattern_lml_cpp`, data, state, j1)
+}
+

@@ -34,14 +34,22 @@ test_that("PIP summaries are consistent", {
   gp <- group_pip(f)
   expect_length(gp, 4)
   for (g in names(gp)) expect_gte(gp[[g]], max(pp[f$group == g]) - 1e-12)
-  sp <- subset_pip(f, predictors = 1:20)
+  # Draw-based subset PIPs agree exactly with pip() and trait_pip().
+  sp <- subset_pip(f, predictors = 1:20, estimator = "freq")
   expect_equal(unname(sp[, c("trait1", "trait2", "trait3")]), unname(tp), tolerance = 1e-12)
-  ex <- subset_pip(f, predictors = 1:20, type = "exact")
+  ex <- subset_pip(f, predictors = 1:20, type = "exact", estimator = "freq")
   expect_equal(unname(rowSums(ex)), unname(pp), tolerance = 1e-12)
   expect_true(all(sp >= ex - 1e-12))
-  cond <- subset_pip(f, predictors = 1:20, type = "conditional")
+  cond <- subset_pip(f, predictors = 1:20, type = "conditional", estimator = "freq")
   expect_true(all(cond >= sp - 1e-12))
   expect_equal(cond[, 1:2], sp[, 1:2])
+  # The default ("size" prior) uses the Rao-Blackwellised probabilities: the
+  # same identities hold for them, and they agree with the draws up to
+  # Monte Carlo error.
+  rb <- subset_pip(f, predictors = 1:20, type = "exact")
+  expect_equal(unname(rowSums(rb)), unname(1 - f$pattern_rb[, 1]), tolerance = 1e-12)
+  expect_true(all(subset_pip(f, predictors = 1:20) >= rb - 1e-12))
+  expect_lt(max(abs(rowSums(rb) - pp)), 0.05)
 })
 
 test_that("best_subset methods return valid subsets", {

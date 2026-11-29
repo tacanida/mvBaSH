@@ -61,6 +61,20 @@ subset_from_freq <- function(freq, q, type) {
   out
 }
 
+# |J| x 2^q pattern probabilities: Rao-Blackwellised (pattern priors) or
+# frequencies of the stored draws.
+pattern_probs <- function(fit, J, estimator = c("auto", "rb", "freq"), N = NULL) {
+  estimator <- match.arg(estimator)
+  if (estimator == "rb" && is.null(fit$pattern_rb)) {
+    stop("This fit has no Rao-Blackwellised pattern probabilities; they need a pattern ",
+         "prior other than \"paper\" (see mvbash_priors()).", call. = FALSE)
+  }
+  if (estimator != "freq" && !is.null(fit$pattern_rb)) return(unname(fit$pattern_rb[J, , drop = FALSE]))
+  if (is.null(N)) N <- cells_matrix(fit)
+  pattern_freq(pattern_codes(N, J, length(fit$predictor_names), length(fit$trait_names)),
+               length(fit$trait_names))
+}
+
 check_q <- function(q) {
   if (q > 12) stop("Subset PIPs enumerate 2^q - 1 subsets; q must be at most 12.", call. = FALSE)
 }
@@ -82,6 +96,12 @@ check_q <- function(q) {
 #'   selected at BFDR `alpha` (the top 20 by PIP if none is selected).
 #' @param alpha BFDR level for the default predictors.
 #' @param type `"all"` (equation 12), `"exact"` or `"conditional"`.
+#' @param estimator `"rb"` uses the Rao-Blackwellised pattern probabilities of
+#'   a fit with a pattern prior (see [mvbash_priors()]), `"freq"` the pattern
+#'   frequencies of the stored draws; `"auto"` (default) uses `"rb"` when
+#'   available. The Rao-Blackwellised subset PIPs of single traits can then
+#'   differ slightly (by Monte Carlo error) from [trait_pip()], which, like
+#'   [pip()], counts the stored draws.
 #' @return A matrix with one row per predictor and one column per non-empty
 #'   subset (labelled by the trait names joined with `+`).
 #' @examples
@@ -93,14 +113,15 @@ check_q <- function(q) {
 #' sim$subsets
 #' @export
 subset_pip <- function(fit, predictors = NULL, alpha = 0.05,
-                       type = c("all", "exact", "conditional")) {
+                       type = c("all", "exact", "conditional"),
+                       estimator = c("auto", "rb", "freq")) {
   check_fit(fit)
   type <- match.arg(type)
   q <- length(fit$trait_names)
   check_q(q)
   pr <- pick_predictors(fit, predictors, alpha, fallback = "top")
   J <- match(pr, fit$predictor_names)
-  freq <- pattern_freq(pattern_codes(cells_matrix(fit), J, length(fit$predictor_names), q), q)
+  freq <- pattern_probs(fit, J, estimator)
   out <- subset_from_freq(freq, q, type)
   dimnames(out) <- list(pr, subset_labels(fit$trait_names))
   out
@@ -117,8 +138,9 @@ subset_pip <- function(fit, predictors = NULL, alpha = 0.05,
 #'   score is \eqn{P(supp = M \mid supp \ne \emptyset)}, which also serves as
 #'   the posterior probability that the reported subset is right.
 #' * `"bayes_factor"`: the pattern with the largest posterior-to-prior odds,
-#'   the prior being independent \eqn{Ber(\pi^{(\omega)})} indicators with
-#'   \eqn{\pi^{(\omega)}} at its posterior mean. It corrects the mode for the
+#'   the prior being the fit's pattern prior given inclusion, averaged over
+#'   the draws (`fit$draws$size_prob`; for the paper's model, independent
+#'   \eqn{Ber(\pi^{(\omega)})} indicators). It corrects the mode for the
 #'   prior's preference for small or large subsets.
 #' * `"median"`: the traits with \eqn{P(\beta_{gj,k} \ne 0 \mid \beta_{gj} \ne 0)
 #'   \ge 1/2}, i.e. the support of the posterior median given that the
@@ -153,6 +175,8 @@ subset_pip <- function(fit, predictors = NULL, alpha = 0.05,
 #'   distribution, subset PIP definition (see [subset_pip()]), number of
 #'   permutations, and lower bound for the reference standard deviation
 #'   (default \eqn{1/S}, the resolution of a PIP from \eqn{S} draws).
+#' @param estimator Pattern probabilities to use for all methods but
+#'   `"permutation"`; see [subset_pip()].
 #' @param seed Optional random seed for the permutations.
 #' @return An object of class `mvbash_subsets`: a data frame with one row per
 #'   predictor (`predictor`, `group`, `pip`, `best_subset`, `size`, `score`,
@@ -174,7 +198,8 @@ subset_pip <- function(fit, predictors = NULL, alpha = 0.05,
 best_subset <- function(fit, alpha = 0.05, predictors = NULL,
                         method = c("map", "bayes_factor", "median", "permutation"),
                         reference = c("cells", "rows"), type = c("all", "exact", "conditional"),
-                        R = 200, sd_floor = NULL, seed = NULL) {
+                        R = 200, sd_floor = NULL, seed = NULL,
+                        estimator = c("auto", "rb", "freq")) {
   check_fit(fit)
   method <- match.arg(method)
   reference <- match.arg(reference)
@@ -187,7 +212,8 @@ best_subset <- function(fit, alpha = 0.05, predictors = NULL,
   J <- match(pr, fit$predictor_names)
   N <- cells_matrix(fit)
   S <- nrow(N)
-  freq <- pattern_freq(pattern_codes(N, J, p, q), q)
+  freq <- if (method == "permutation") pattern_freq(pattern_codes(N, J, p, q), q) else
+    pattern_probs(fit, J, estimator, N)
   incl <- pmax(1 - freq[, 1], 1 / S)
   prob <- freq[, -1, drop = FALSE] / incl
   labs <- subset_labels(tn)
@@ -196,8 +222,11 @@ best_subset <- function(fit, alpha = 0.05, predictors = NULL,
   score <- switch(method,
     map = prob,
     bayes_factor = {
-      po <- mean(fit$draws$pi_omega)
-      prior <- po^size * (1 - po)^(q - size)
+      sp <- if (!is.null(fit$draws$size_prob)) colMeans(fit$draws$size_prob) else {
+        po <- mean(fit$draws$pi_omega)  # fits from version 2.0
+        stats::dbinom(seq_len(q), q, po)
+      }
+      prior <- sp[size] / choose(q, size)
       sweep(log(pmax(prob, 1e-300)), 2, log(prior))
     },
     median = {

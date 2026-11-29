@@ -1,5 +1,40 @@
 # mvbash (development version)
 
+## Model
+
+* **New default model: the `"size"` pattern prior.** `mvbash_priors()` now
+  defaults to `pattern = "size"`. Use `pattern = "paper"` for the paper's
+  model, which fits from version 2.0 and their `update()` keep using.
+  `mvbash()` falls back to `"paper"` with a message when the default cannot
+  be used (`sampler = "conditional"` or q > 10). The deprecated `f()` wrapper
+  always uses `"paper"`.
+* **Pattern priors (`mvbash_priors(pattern = )`).** Two new priors put the
+  prior on each predictor's trait pattern directly: P(excluded) = 1 − π(γ)
+  and P(pattern M) = π(γ)·p(M).
+  * `"independent"`: p(M) is the paper's independent-Bernoulli pattern prior
+    given inclusion.
+  * `"size"`: p(M) = w_|M| / choose(q, |M|), with a Dirichlet prior on the
+    size weights w, so the model learns how many traits causal predictors
+    act on.
+  * `"paper"` is unchanged.
+  * Both new priors draw each pattern from all 2^q patterns in one step.
+    They keep Rao–Blackwellised pattern probabilities in `fit$pattern_rb`,
+    which `best_subset()` and `subset_pip()` use by default
+    (`estimator = "auto"`). `pip()`, `trait_pip()` and `group_pip()` still
+    count the stored draws.
+  * They need the collapsed sampler and q ≤ 10. See
+    `docs/derivations.md` §2b, §4.2b and §4.8c–4.9c.
+  * In simulations (`legacy/sim/benchmark_patterns.md`), `"size"` raised
+    exact best-subset recovery by 4.7 points (SE 1.2) when causal SNPs hit
+    varied numbers of traits, and gave better-calibrated subset
+    probabilities. It was neutral on average with skewed sizes, but lost 4–8
+    points when every causal SNP hits all q = 6 traits.
+  * `"independent"` performed like `"paper"`.
+  * Predictor-level selection was unchanged, and run time rose by about 35–40%.
+* `fit$draws$size_prob` records the prior size distribution of an included
+  predictor for every draw, under every model. `best_subset(method =
+  "bayes_factor")` now divides by this fitted pattern prior.
+
 ## Sampler
 
 * **Faster-mixing hyperparameter updates (`collapse_hyper = TRUE`, the

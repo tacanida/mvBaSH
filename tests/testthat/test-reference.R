@@ -45,3 +45,71 @@ test_that("running X'E stays equal to X'(Y - XB) over many iterations", {
   z <- out$omega * (out$alpha[sp$dat$group0 + 1] * out$gamma)
   expect_equal(out$B, z * out$b)
 })
+
+# Pattern priors (section 2b): the C++ evaluates each pattern through the
+# reduced |M| x |M| system of section 4.2b, the reference through the full
+# q x q system, so agreement also checks that reduction.
+pattern_problem <- function(pattern) {
+  sp <- small_problem()
+  sp$pr <- mvbash:::resolve_priors(mvbash_priors(pattern = pattern, size_conc = 1.5), 3, 2)
+  sp
+}
+
+for (pat in c("independent", "size")) for (cl in c(0L, 1L, 3L)) for (mb in c(400L, 4L)) {
+  test_that(sprintf("C++ sweep equals R reference (pattern = %s, collapse = %d, max_block = %d)",
+                    pat, cl, mb), {
+    sp <- pattern_problem(pat)
+    dat <- sp$dat
+    pr <- sp$pr
+    st <- mixed_state(dat, pr)
+    st$w <- c(0.5, 0.3, 0.2)
+    for (rep in 1:8) {
+      set.seed(200 + rep)
+      oc <- cpp_sweeps(dat, st, pr, "collapsed", max_block = mb, collapse = cl)$state
+      set.seed(200 + rep)
+      orf <- mvbash:::ref_sweep(dat$X, dat$Y, dat$AMAT, dat$group0, st, pr, "collapsed", mb,
+                                collapse = cl)
+      for (nm in names(orf)) {
+        expect_equal(as.numeric(oc[[nm]]), as.numeric(orf[[nm]]), tolerance = 1e-8,
+                     label = paste(pat, nm, "sweep", rep))
+      }
+      st <- oc
+    }
+    z <- st$omega * (st$alpha[dat$group0 + 1] * st$gamma)
+    expect_equal(st$B, z * st$b)
+    expect_true(all(st$omega[st$gamma == 0, ] == 0))
+    expect_equal(as.numeric(st$gamma), as.numeric(rowSums(st$omega) > 0))
+  })
+}
+
+test_that("reduced pattern likelihood equals the full q x q one", {
+  sp <- small_problem()
+  st <- mixed_state(sp$dat, sp$pr)
+  st$s2 <- 0.3
+  q <- 3
+  for (j in c(1, 4, 6)) {
+    l <- mvbash:::pattern_lml_cpp(mvbash:::cpp_data(sp$dat), st, j)
+    r <- st$W[j, ] + sp$dat$XtX[j, j] * st$B[j, ]
+    full <- vapply(1:7, function(m) {
+      z <- mvbash:::ref_bits(m, q)
+      g <- mvbash:::ref_gauss(sp$dat$XtX[j, j] * st$Omega * outer(z, z) + st$Omega / st$s2,
+                              z * as.numeric(st$Omega %*% r))
+      mvbash:::ref_lml(g) + 0.5 * as.numeric(determinant(st$Omega / st$s2)$modulus)
+    }, numeric(1))
+    expect_equal(as.numeric(l), full, tolerance = 1e-10)
+  }
+})
+
+test_that("Rao-Blackwellised pattern probabilities agree with pattern frequencies", {
+  sp <- pattern_problem("size")
+  st <- mixed_state(sp$dat, sp$pr)
+  set.seed(4)
+  out <- mvbash:::mvbash_run_cpp(mvbash:::cpp_data(sp$dat), st, sp$pr, 6000L, 1000L, 1L, 0L,
+                                 400L, 100L, FALSE, FALSE, 3L)
+  rb <- out$state$rb_sum / out$state$rb_n
+  expect_equal(out$state$rb_n, 5000)
+  expect_equal(rowSums(rb), rep(1, nrow(rb)), tolerance = 1e-10)
+  N <- t(matrix(as.integer(out$draws$B != 0), 7 * 3))
+  fr <- mvbash:::pattern_freq(mvbash:::pattern_codes(N, 1:7, 7, 3), 3)
+  expect_lt(max(0.5 * rowSums(abs(rb - fr))), 0.05)
+})

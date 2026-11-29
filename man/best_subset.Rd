@@ -13,7 +13,8 @@ best_subset(
   type = c("all", "exact", "conditional"),
   R = 200,
   sd_floor = NULL,
-  seed = NULL
+  seed = NULL,
+  estimator = c("auto", "rb", "freq")
 )
 }
 \arguments{
@@ -32,6 +33,9 @@ permutations, and lower bound for the reference standard deviation
 (default \eqn{1/S}, the resolution of a PIP from \eqn{S} draws).}
 
 \item{seed}{Optional random seed for the permutations.}
+
+\item{estimator}{Pattern probabilities to use for all methods but
+\code{"permutation"}; see \code{\link[=subset_pip]{subset_pip()}}.}
 }
 \value{
 An object of class \code{mvbash_subsets}: a data frame with one row per
@@ -54,8 +58,9 @@ This is the Bayes rule for recovering the exact subset (0-1 loss). The
 score is \eqn{P(supp = M \mid supp \ne \emptyset)}, which also serves as
 the posterior probability that the reported subset is right.
 \item \code{"bayes_factor"}: the pattern with the largest posterior-to-prior odds,
-the prior being independent \eqn{Ber(\pi^{(\omega)})} indicators with
-\eqn{\pi^{(\omega)}} at its posterior mean. It corrects the mode for the
+the prior being the fit's pattern prior given inclusion, averaged over
+the draws (\code{fit$draws$size_prob}; for the paper's model, independent
+\eqn{Ber(\pi^{(\omega)})} indicators). It corrects the mode for the
 prior's preference for small or large subsets.
 \item \code{"median"}: the traits with \eqn{P(\beta_{gj,k} \ne 0 \mid \beta_{gj} \ne 0)
   \ge 1/2}, i.e. the support of the posterior median given that the

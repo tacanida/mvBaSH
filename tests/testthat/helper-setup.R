@@ -11,7 +11,7 @@ small_problem <- function(seed = 3, n = 40, p = 7, q = 3, group = c(1, 1, 1, 2, 
   Y <- X %*% B + matrix(rnorm(n * q), n, q) %*% chol(Sig)
   A <- rbinom(p, 1, 0.4)
   dat <- mvbash:::prepare_data(Y, X, group, A, TRUE)
-  pr <- mvbash:::resolve_priors(mvbash_priors(), q, 2)
+  pr <- mvbash:::resolve_priors(mvbash_priors(pattern = "paper"), q, 2)
   list(dat = dat, pr = pr)
 }
 

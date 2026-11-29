@@ -270,8 +270,14 @@ print.mvbash <- function(x, ...) {
   cat(sprintf("  predictors selected at BFDR 0.05: %d", attr(thr, "n_selected")))
   top <- utils::head(sort(pp, decreasing = TRUE), 5)
   cat("\n  top PIPs:", paste(sprintf("%s %.3f", names(top), top), collapse = ", "), "\n")
-  cat(sprintf("  posterior mean model size %.1f, s2 %.3g, pi_alpha %.3f, pi_omega %.3f\n",
-              mean(apply(d$B != 0, 3, sum)), mean(d$s2), mean(d$pi_alpha), mean(d$pi_omega)))
+  pat <- if (is.null(st$priors$pattern)) "paper" else st$priors$pattern
+  cat(sprintf("  posterior mean model size %.1f, s2 %.3g, pi_alpha %.3f, %s %.3f\n",
+              mean(apply(d$B != 0, 3, sum)), mean(d$s2), mean(d$pi_alpha),
+              if (pat == "size") "mean trait share" else "pi_omega", mean(d$pi_omega)))
+  if (pat != "paper") {
+    cat(sprintf("  pattern prior \"%s\"; P(size = 1..q | included):", pat),
+        sprintf("%.2f", colMeans(d$size_prob)), "\n")
+  }
   invisible(x)
 }
 

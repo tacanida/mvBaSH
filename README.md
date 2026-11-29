@@ -50,6 +50,22 @@ See `vignette("mvbash")` for a walk-through and `vignette("mvbash-derivations")`
 for the model, the derivation of every full conditional, and the corrections
 relative to the published supplement.
 
+## Development version
+
+* **Model.** The default pattern prior is now `"size"`. It puts the prior on
+  each SNP's whole trait pattern, uniform over the number of traits and
+  learned from the data.
+  * In the paper's heterogeneous designs it recovers the exact trait subset
+    more often (+4.7 points), and its subset probabilities are better
+    calibrated.
+  * It is slightly worse when every SNP acts on all of many traits.
+  * `mvbash_priors(pattern = "paper")` gives the paper's model.
+* **Sampler.**
+  * s², π(ω) and the probit coefficients no longer condition on draws from
+    their own prior. They mix 3–90× faster, and repeated runs agree on the
+    best subset 96% of the time instead of 87%.
+  * Each SNP's trait pattern is drawn from all 2^q patterns at once.
+
 ## What changed in version 2.0
 
 Version 2.0 is a rewrite of the original MBIVS code (kept in `legacy/`).
