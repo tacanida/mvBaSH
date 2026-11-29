@@ -13,3 +13,7 @@ pattern_lml_cpp <- function(data, state, j1) {
     .Call(`_mvbash_pattern_lml_cpp`, data, state, j1)
 }
 
+rpg_cpp <- function(n, c) {
+    .Call(`_mvbash_rpg_cpp`, n, c)
+}
+

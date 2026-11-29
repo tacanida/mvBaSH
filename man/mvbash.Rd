@@ -122,12 +122,13 @@ An object of class \code{mvbash} with components
 array of \eqn{B = Z \odot b}; \eqn{z_{jk} = 1} exactly when
 \eqn{B_{jk} \ne 0}), \code{Sigma} (\eqn{q \times q \times S}), \code{alpha}
 (\eqn{S \times G}), \code{gamma} (\eqn{S \times p}), \code{d} (probit
-coefficients), \code{s2}, \code{pi_alpha}, \code{pi_omega} (for \code{pattern = "size"},
+coefficients), \code{s2}, \code{pi_alpha}, \code{pi_omega} (for \code{pattern = "size"} and \code{"size_trait"},
 the mean share of traits per included predictor; for \code{"trait"}, the
 mean of the trait rates), \code{size_prob}
 (\eqn{S \times q}, the prior \eqn{P(|z_{gj}| = k \mid z_{gj} \ne 0)} of
 each draw), \code{pi_trait} (\eqn{S \times q} trait rates, \code{pattern = "trait"}
-only), \code{lambda} (the slab mixing weight; only meaningful for
+only), \code{trait_weight} (\eqn{S \times q} relative trait weights,
+\code{pattern = "size_trait"} only), \code{lambda} (the slab mixing weight; only meaningful for
 \code{slab = "mix"}), \code{loglik}, \code{chain}, and \code{b} if \code{store_b = TRUE};
 \item \code{pattern_rb}: Rao-Blackwellised pattern probabilities
 (\eqn{p \times 2^q}, first column "none"), for pattern priors with

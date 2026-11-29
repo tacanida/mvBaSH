@@ -55,7 +55,7 @@ pattern_problem <- function(pattern) {
   sp
 }
 
-for (pat in c("independent", "size", "trait")) for (cl in c(0L, 1L, 3L)) for (mb in c(400L, 4L)) {
+for (pat in c("independent", "size", "trait", "size_trait")) for (cl in c(0L, 1L, 3L)) for (mb in c(400L, 4L)) {
   test_that(sprintf("C++ sweep equals R reference (pattern = %s, collapse = %d, max_block = %d)",
                     pat, cl, mb), {
     sp <- pattern_problem(pat)
@@ -64,6 +64,7 @@ for (pat in c("independent", "size", "trait")) for (cl in c(0L, 1L, 3L)) for (mb
     st <- mixed_state(dat, pr)
     st$w <- c(0.5, 0.3, 0.2)
     st$pi_trait <- c(0.6, 0.15, 0.4)
+    st$theta_trait <- c(0.7, -0.9, 0.1)
     for (rep in 1:8) {
       set.seed(200 + rep)
       oc <- cpp_sweeps(dat, st, pr, "collapsed", max_block = mb, collapse = cl)$state
@@ -168,7 +169,7 @@ test_that("C++ sweep equals R reference for the conditional sampler with slab = 
 })
 
 # Single-trait pattern updates (section 4.2c).
-for (pat in c("independent", "size", "trait")) for (sl in c("sigma", "mix")) for (cl in c(0L, 3L)) {
+for (pat in c("independent", "size", "trait", "size_trait")) for (sl in c("sigma", "mix")) for (cl in c(0L, 3L)) {
   for (mb in c(400L, 4L)) {
     test_that(sprintf("C++ sweep equals R reference (single updates, %s, slab = %s, collapse = %d, max_block = %d)",
                       pat, sl, cl, mb), {
@@ -180,6 +181,7 @@ for (pat in c("independent", "size", "trait")) for (sl in c("sigma", "mix")) for
       st$omega[st$gamma == 0, ] <- 0
       st$w <- c(0.5, 0.3, 0.2)
       st$pi_trait <- c(0.6, 0.15, 0.4)
+      st$theta_trait <- c(0.7, -0.9, 0.1)
       st$lambda <- 0.35
       for (rep in 1:6) {
         set.seed(500 + rep)
@@ -228,4 +230,37 @@ test_that("trait-rate prior draws and size probabilities match p(M | z != 0)", {
   expect_lt(max(abs(freq - exp(lp)) / sqrt(exp(lp) * (1 - exp(lp)) / length(codes))), 4)
   sz <- vapply(1:7, function(m) sum(mvbash:::ref_bits(m, 3)), numeric(1))
   expect_equal(mvbash:::ref_size_prob(3, NA, NA, 3, pt), as.numeric(tapply(exp(lp), sz, sum)))
+})
+
+# Size x trait weights (pattern = "size_trait").
+test_that("size_trait prior draws match p(M | z != 0), and weights are only relative", {
+  w <- c(0.2, 0.5, 0.1, 0.2)
+  th <- c(1.2, -0.4, 0, -1.5)
+  lp <- mvbash:::ref_pattern_logprior(4, NA, w, 4, th = th)
+  expect_equal(sum(exp(lp)), 1, tolerance = 1e-12)
+  sz <- vapply(1:15, function(m) sum(mvbash:::ref_bits(m, 4)), numeric(1))
+  expect_equal(as.numeric(tapply(exp(lp), sz, sum)), w, tolerance = 1e-12)
+  expect_equal(lp, mvbash:::ref_pattern_logprior(4, NA, w, 4, th = th + 3), tolerance = 1e-12)
+  expect_equal(mvbash:::ref_pattern_logprior(4, NA, w, 4, th = rep(0, 4)),
+               mvbash:::ref_pattern_logprior(2, NA, w, 4), tolerance = 1e-12)
+  set.seed(4)
+  codes <- replicate(40000, sum(mvbash:::ref_prior_pattern_direct(4, NA, w, 4, th = th) * 2^(0:3)))
+  freq <- tabulate(codes, 15) / length(codes)
+  expect_lt(max(abs(freq - exp(lp)) / sqrt(exp(lp) * (1 - exp(lp)) / length(codes))), 4.5)
+})
+
+test_that("Polya-Gamma draws have the PG(1, c) moments and match the R reference", {
+  for (cc in c(0, 1.3, 6)) {
+    set.seed(8)
+    x <- mvbash:::rpg_cpp(1e5, cc)
+    m <- if (cc == 0) 1 / 4 else tanh(cc / 2) / (2 * cc)
+    v <- if (cc == 0) 1 / 24 else (sinh(cc) - cc) / (4 * cc^3 * cosh(cc / 2)^2)
+    expect_lt(abs(mean(x) - m) / sqrt(v / 1e5), 4)
+    expect_lt(abs(var(x) / v - 1), 0.03)
+  }
+  set.seed(5)
+  a <- mvbash:::rpg_cpp(40, 0.9)
+  set.seed(5)
+  b <- replicate(40, mvbash:::ref_rpg1(0.9))
+  expect_equal(a, b, tolerance = 1e-12)
 })

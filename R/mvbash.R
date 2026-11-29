@@ -107,12 +107,13 @@
 #'     array of \eqn{B = Z \odot b}; \eqn{z_{jk} = 1} exactly when
 #'     \eqn{B_{jk} \ne 0}), `Sigma` (\eqn{q \times q \times S}), `alpha`
 #'     (\eqn{S \times G}), `gamma` (\eqn{S \times p}), `d` (probit
-#'     coefficients), `s2`, `pi_alpha`, `pi_omega` (for `pattern = "size"`,
+#'     coefficients), `s2`, `pi_alpha`, `pi_omega` (for `pattern = "size"` and `"size_trait"`,
 #'     the mean share of traits per included predictor; for `"trait"`, the
 #'     mean of the trait rates), `size_prob`
 #'     (\eqn{S \times q}, the prior \eqn{P(|z_{gj}| = k \mid z_{gj} \ne 0)} of
 #'     each draw), `pi_trait` (\eqn{S \times q} trait rates, `pattern = "trait"`
-#'     only), `lambda` (the slab mixing weight; only meaningful for
+#'     only), `trait_weight` (\eqn{S \times q} relative trait weights,
+#'     `pattern = "size_trait"` only), `lambda` (the slab mixing weight; only meaningful for
 #'     `slab = "mix"`), `loglik`, `chain`, and `b` if `store_b = TRUE`;
 #'   * `pattern_rb`: Rao-Blackwellised pattern probabilities
 #'     (\eqn{p \times 2^q}, first column "none"), for pattern priors with
@@ -304,7 +305,7 @@ init_state <- function(dat, pr, init) {
   list(b = b, B = B, W = dat$XtY - dat$XtX %*% B, Sigma = Sigma, Omega = solve(Sigma),
        omega = omega, alpha = alpha, gamma = gamma, d = d, chi = rep(0, p),
        pi_gamma = as.numeric(stats::pnorm(dat$AMAT %*% d)), s2 = s2, pi_alpha = 0.5,
-       pi_omega = 0.5, lambda = 0.5, w = rep(1 / q, q), pi_trait = rep(0.5, q), rb_sum = matrix(0, 0, 0), rb_n = 0)
+       pi_omega = 0.5, lambda = 0.5, w = rep(1 / q, q), pi_trait = rep(0.5, q), theta_trait = rep(0, q), rb_sum = matrix(0, 0, 0), rb_n = 0)
 }
 
 # ---------------------------------------------------------------------------
@@ -363,6 +364,7 @@ bind_draws <- function(runs) {
               pi_omega = unlist(lapply(dl, `[[`, "pi_omega")),
               size_prob = do.call(rbind, lapply(dl, `[[`, "size_prob")),
               pi_trait = do.call(rbind, lapply(dl, `[[`, "pi_trait")),
+              trait_weight = do.call(rbind, lapply(dl, `[[`, "trait_weight")),
               lambda = unlist(lapply(dl, `[[`, "lambda")),
               loglik = unlist(lapply(dl, `[[`, "loglik")),
               chain = rep(seq_along(dl), vapply(dl, function(x) length(x$s2), numeric(1))))
@@ -381,6 +383,7 @@ name_draws <- function(draws, dat) {
   colnames(draws$d) <- if (ncol(draws$d) == 2) c("d0", "d1") else "d0"
   if (!is.null(draws$size_prob)) colnames(draws$size_prob) <- seq_len(ncol(draws$size_prob))
   if (!is.null(draws$pi_trait)) colnames(draws$pi_trait) <- tn
+  if (!is.null(draws$trait_weight)) colnames(draws$trait_weight) <- tn
   draws
 }
 
@@ -481,6 +484,7 @@ update.mvbash <- function(object, n_iter = 1000, priors = NULL, append = TRUE, c
                    pi_omega = cv(old$pi_omega, new$pi_omega), loglik = cv(old$loglik, new$loglik),
                    size_prob = if (!is.null(old$size_prob)) rb(old$size_prob, new$size_prob),
                    pi_trait = if (!is.null(old$pi_trait)) rb(old$pi_trait, new$pi_trait),
+                   trait_weight = if (!is.null(old$trait_weight)) rb(old$trait_weight, new$trait_weight),
                    lambda = if (!is.null(old$lambda)) cv(old$lambda, new$lambda),
                    chain = cv(old$chain, new$chain))
     if (!is.null(old$b) && !is.null(new$b)) merged$b <- cat3(old$b, new$b)

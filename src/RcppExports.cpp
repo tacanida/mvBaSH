@@ -61,11 +61,24 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// rpg_cpp
+Rcpp::NumericVector rpg_cpp(int n, double c);
+RcppExport SEXP _mvbash_rpg_cpp(SEXP nSEXP, SEXP cSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< int >::type n(nSEXP);
+    Rcpp::traits::input_parameter< double >::type c(cSEXP);
+    rcpp_result_gen = Rcpp::wrap(rpg_cpp(n, c));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_mvbash_mvbash_run_cpp", (DL_FUNC) &_mvbash_mvbash_run_cpp, 13},
     {"_mvbash_block_lml_cpp", (DL_FUNC) &_mvbash_block_lml_cpp, 4},
     {"_mvbash_pattern_lml_cpp", (DL_FUNC) &_mvbash_pattern_lml_cpp, 3},
+    {"_mvbash_rpg_cpp", (DL_FUNC) &_mvbash_rpg_cpp, 2},
     {NULL, NULL, 0}
 };
 

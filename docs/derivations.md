@@ -74,7 +74,7 @@ replaces the prior on $(\gamma_j,\omega_{j\cdot})$ by the `"size"` pattern
 prior of §2b, with $c=1$; the default slab is the one above,
 $b_j\sim N(0,s^2\Sigma)$ (§2c).
 
-## 2b. Pattern priors (`mvbash_priors(pattern = "independent" | "size" | "trait")`)
+## 2b. Pattern priors (`mvbash_priors(pattern = "independent" | "size" | "trait" | "size_trait")`)
 
 `"size"` is the default. `"paper"` is the model of §2.
 
@@ -108,6 +108,21 @@ $\omega_{j\cdot}=0$ whenever $\gamma_j=0$. The pattern prior given inclusion is
   the size distribution is the zero-truncated Poisson-binomial of the rates.
   The zero truncation makes the rates non-conjugate; §4.9c removes it by data
   augmentation.
+* **size_trait:** the size from **size**, and which traits from trait weights:
+  $$p(M)=w_{|M|}\,\frac{\prod_{k\in M}\lambda_k}{e_{|M|}(\lambda)},\qquad
+  \lambda_k=e^{\theta_k},\quad\theta_k\overset{iid}\sim N(0,\tau^2),$$
+  with $w\sim Dirichlet(c,\dots,c)$ as for **size**, $\tau$ = `trait_sd` (default 2), and
+  $e_m(\lambda)=\sum_{|S|=m}\prod_{k\in S}\lambda_k$ the elementary symmetric
+  polynomial. Given its size $m$, a pattern is a product of
+  Bernoulli($\lambda_k/(1+\lambda_k)$) draws conditioned to have $m$ traits
+  (a conditional Bernoulli), so conditional on size this is **trait** with
+  odds $\lambda$, while the size distribution stays free. With equal weights
+  it is exactly **size**. $p(M)$ is unchanged when every $\theta_k$ is shifted
+  by the same constant, so only the relative weights
+  $\lambda_k/\sum_l\lambda_l$ are identified. The sampler stores those
+  (`draws$trait_weight`). The $e_m$ are computed by
+  $e_m\leftarrow e_m+\lambda_ie_{m-1}$ over the traits, on
+  $\lambda/\max\lambda$ to avoid overflow.
 
 There are two consequences:
 
@@ -337,7 +352,10 @@ trait. For **trait** the draw goes trait by trait with one uniform each.
 Until a trait is in, trait $k$ is in with probability
 $\pi_k/\{1-\prod_{l\ge k}(1-\pi_l)\}$ (the probability that it is in given
 that traits $k..q$ are not all out); after that with probability $\pi_k$.
-The product of these factors is $p(M)$. No Rao–Blackwellised probabilities are kept, so `best_subset()` uses
+The product of these factors is $p(M)$. For **size_trait** the size comes from
+$w$ (one uniform), then the traits trait by trait (one uniform each): with
+$r$ traits still to choose among traits $i..q$, trait $i$ is in with
+probability $\lambda_ie_{r-1}(\lambda_{i+1..q})/e_r(\lambda_{i..q})$. No Rao–Blackwellised probabilities are kept, so `best_subset()` uses
 pattern frequencies.
 
 `pattern_update = "auto"` (the default) uses §4.2b for $q\le4$ and §4.2c
@@ -569,6 +587,28 @@ flag):
      rates are stored in `draws$pi_trait`. The size probabilities in
      `draws$size_prob` are the zero-truncated Poisson-binomial, by the usual
      $O(q^2)$ recursion.
+   * *size_trait:* $w$ as for *size*, and then the log weights $\theta$ by
+     Pólya–Gamma augmentation, with no Metropolis–Hastings step. Write
+     $e^{(-i)}_m$ for the elementary symmetric polynomials of the other
+     weights. Then $e_m(\lambda)=\lambda_ie^{(-i)}_{m-1}+e^{(-i)}_m$, so for an
+     included predictor $j$ of size $m_j$,
+     $$\frac{\prod_{k\in M_j}\lambda_k}{e_{m_j}(\lambda)}\ \propto_{\theta_i}\
+     \frac{e^{\theta_iz_{ji}}}{1+e^{\theta_i+c_j}}\ \propto\
+     \sigma(\theta_i+c_j)^{z_{ji}}\{1-\sigma(\theta_i+c_j)\}^{1-z_{ji}},\qquad
+     c_j=\log e^{(-i)}_{m_j-1}-\log e^{(-i)}_{m_j}.$$
+     The conditional of $\theta_i$ is therefore a logistic regression with
+     one intercept and known offsets $c_j$. Predictors with $m_j=q$ have
+     $e^{(-i)}_q=0$ and carry no information, so they are skipped. With
+     $\omega_j\sim PG(1,\theta_i+c_j)$ (Polson, Scott and Windle, 2013),
+     $$\theta_i\mid\omega\sim N\!\left(V\textstyle\sum_j(z_{ji}-\tfrac12-\omega_jc_j),\ V\right),\qquad
+     V=\big(\tau^{-2}+\textstyle\sum_j\omega_j\big)^{-1}.$$
+     The sampler updates $\theta_1,\dots,\theta_q$ in turn. The likelihood
+     depends on $\theta$ only through its contrasts, and under the iid
+     $N(0,\tau^2)$ prior the mean $\bar\theta$ is independent of them. So
+     $\bar\theta$ is then redrawn from its exact conditional,
+     $N(0,\tau^2/q)$, which stops the unidentified level from drifting. The
+     $PG(1,c)$ draws use Devroye's method with the alternating-series accept
+     step (Polson, Scott and Windle, 2013, §4), which is exact.
 3. **Excluded groups.** For $\alpha_{g(j)}=0$, redraw $\xi_j\sim N(\mathbf A_jd,1)$,
    $\gamma_j=1(\xi_j>0)$, and $z_j\sim p(M)$ if $\gamma_j=1$.
 
@@ -702,6 +742,19 @@ about 35% at q = 4 but 2.7× at q = 6 (`legacy/sim/benchmark_pattern_update.md`)
    * Geweke tests pass for joint updates and for single-trait updates with
      the large-group fallback. Their test functions include $\pi_1$, $\pi_2$
      and the per-trait counts $\sum_j\omega_{j1}$, $\sum_j\omega_{j2}$.
+9. **Size × trait weights (`pattern = "size_trait"`).**
+   * The C++ and R reference sweeps agree, crossed as for the other pattern
+     priors. The reference has its own Pólya–Gamma sampler and computes the
+     elementary symmetric polynomials by brute force over subsets.
+   * The prior sums to 1, its size margin is $w$, it is invariant to
+     shifting $\theta$, and it reduces to **size** at $\theta=0$. The direct
+     prior draw matches it (40000 draws).
+   * The $PG(1,c)$ draws have the exact mean $\tanh(c/2)/(2c)$ and variance
+     $(\sinh c-c)/(4c^3\cosh^2(c/2))$, and pass Kolmogorov–Smirnov tests
+     against the exact density (from its series, 300000 draws; $c=0,1.7,4$).
+   * Geweke tests pass for joint updates and for single-trait updates with
+     the large-group fallback. Their test functions include $\theta_1$ and
+     $\theta_1-\theta_2$.
 
 ## 7. Sensitivity to the $s^2$ prior
 

@@ -7,8 +7,10 @@
 // docs/derivations.md section 2b) put the prior on the pattern z_j directly:
 //         P(z_j = 0) = 1 - pi_gamma_j,  P(z_j = M) = pi_gamma_j p(M)  (M != 0),
 // with p(M) a truncated Binomial(pi_omega) (1), w_|M| / choose(q, |M|) with
-// w ~ Dirichlet (2), or a truncated product of Bernoulli(pi_k), one rate per
-// trait (3). gamma_j = 1(z_j != 0) and omega_j = z_j; the predictor
+// w ~ Dirichlet (2), a truncated product of Bernoulli(pi_k), one rate per
+// trait (3), or w_|M| prod_{k in M} lambda_k / e_|M|(lambda) (4): the size from
+// w, and which traits from weights lambda_k = exp(theta_k), where e_k is the
+// elementary symmetric polynomial of degree k. gamma_j = 1(z_j != 0) and omega_j = z_j; the predictor
 // step draws z_j from all 2^q patterns at once (section 4.2b) or one trait at
 // a time (section 4.2c).
 // The slab (section 2c) is b_j ~ N(0, s2 U) with U = Sigma (slab = 0, the
@@ -86,7 +88,8 @@ struct Priors {
   int slab;           // 0 = sigma, 1 = diag, 2 = mix
   arma::mat slab_cov; // S_Y (slab > 0)
   arma::vec lambda_grid;
-  int pattern;        // 0 = paper, 1 = independent, 2 = size, 3 = trait
+  int pattern;        // 0 = paper, 1 = independent, 2 = size, 3 = trait, 4 = size_trait
+  double trait_sd;    // prior sd tau of theta_k (pattern = 4)
   double size_conc;   // Dirichlet concentration of the size weights (pattern = 2)
   double s2_a, s2_b, pa_a, pa_b, po_a, po_b, nu0;
   arma::vec d_mean, d_var;
@@ -101,6 +104,7 @@ struct State {
   arma::mat U, Uinv;    // slab covariance shape and its inverse (derived, not stored)
   arma::vec w;          // size weights (pattern = 2)
   arma::vec pt;         // trait rates pi_k (pattern = 3)
+  arma::vec th;         // log trait weights theta_k (pattern = 4)
   arma::mat rb_sum;     // running sum of pattern probabilities, p x 2^q (pattern > 0)
   double rb_n;          // number of iterations in rb_sum
 };
@@ -147,6 +151,7 @@ Priors read_priors(const Rcpp::List& L) {
     pr.lambda_grid = Rcpp::as<arma::vec>(L["lambda_grid"]);
   }
   pr.size_conc = L.containsElementNamed("size_conc") ? Rcpp::as<double>(L["size_conc"]) : 1.0;
+  pr.trait_sd = L.containsElementNamed("trait_sd") ? Rcpp::as<double>(L["trait_sd"]) : 2.0;
   return pr;
 }
 
@@ -176,6 +181,11 @@ State read_state(const Rcpp::List& L) {
     s.pt = Rcpp::as<arma::vec>(L["pi_trait"]);
   } else {
     s.pt = arma::vec(q, arma::fill::value(s.pi_omega));
+  }
+  if (L.containsElementNamed("theta_trait")) {
+    s.th = Rcpp::as<arma::vec>(L["theta_trait"]);
+  } else {
+    s.th = arma::vec(q, arma::fill::zeros);
   }
   if (L.containsElementNamed("rb_sum")) s.rb_sum = Rcpp::as<arma::mat>(L["rb_sum"]);
   s.rb_n = L.containsElementNamed("rb_n") ? Rcpp::as<double>(L["rb_n"]) : 0.0;
@@ -216,6 +226,7 @@ Rcpp::List write_state(const State& s) {
     Rcpp::Named("pi_omega") = s.pi_omega, Rcpp::Named("lambda") = s.lambda,
     Rcpp::Named("w") = Rcpp::NumericVector(s.w.begin(), s.w.end()),
     Rcpp::Named("pi_trait") = Rcpp::NumericVector(s.pt.begin(), s.pt.end()),
+    Rcpp::Named("theta_trait") = Rcpp::NumericVector(s.th.begin(), s.th.end()),
     Rcpp::Named("rb_sum") = s.rb_sum, Rcpp::Named("rb_n") = s.rb_n);
 }
 
@@ -318,6 +329,35 @@ inline double trait_logprior(const arma::vec& p, const arma::vec& z, double lz) 
   return l;
 }
 
+// log e_r(lambda), r = 0..n, of lambda = exp(theta): the elementary symmetric
+// polynomials, by e_r <- e_r + lambda_i e_{r-1}, on lambda / max(lambda) to
+// avoid overflow.
+inline arma::vec log_esym(const arma::vec& theta) {
+  const arma::uword n = theta.n_elem;
+  arma::vec e(n + 1, arma::fill::zeros);
+  e[0] = 1.0;
+  if (n == 0) return arma::log(e);
+  const double tm = theta.max();
+  for (arma::uword i = 0; i < n; ++i) {
+    const double l = std::exp(theta[i] - tm);
+    for (arma::uword r = i + 1; r >= 1; --r) e[r] += l * e[r - 1];
+  }
+  arma::vec out(n + 1);
+  for (arma::uword r = 0; r <= n; ++r) out[r] = std::log(e[r]) + r * tm;
+  return out;
+}
+
+// log p(M | z != 0) under pattern = 4: log w_k + sum_{i in M} theta_i - log e_k.
+inline double size_trait_logprior(const arma::vec& w, const arma::vec& th, const arma::vec& z,
+                                  const arma::vec& le) {
+  int k = 0;
+  double l = 0.0;
+  for (arma::uword i = 0; i < z.n_elem; ++i) {
+    if (z[i] == 1.0) { ++k; l += th[i]; }
+  }
+  return std::log(w[k - 1]) + l - le[k];
+}
+
 // Per-sweep quantities shared by all predictors (Sigma, s2 and the pattern
 // prior are fixed during the selection block). Index m = 1..2^q - 1 is the
 // pattern with trait k in it when bit k of m is set.
@@ -351,6 +391,14 @@ void pattern_logprior(const State& s, const Priors& pr, PatternCache& pc) {
     const double lz = log_nonempty_trait(s.pt);
     for (int m = 1; m < pc.K; ++m) {
       pc.logprior[m] = trait_logprior(s.pt, pattern_bits(m, q), lz);
+      pc.prior[m] = std::exp(pc.logprior[m]);
+    }
+    return;
+  }
+  if (pr.pattern == 4) {
+    const arma::vec le = log_esym(s.th);
+    for (int m = 1; m < pc.K; ++m) {
+      pc.logprior[m] = size_trait_logprior(s.w, s.th, pattern_bits(m, q), le);
       pc.prior[m] = std::exp(pc.logprior[m]);
     }
     return;
@@ -423,6 +471,7 @@ arma::rowvec size_prob(const State& s, const Priors& pr, int q);
 inline double pattern_logprior_z(const State& s, const Priors& pr, int q, const arma::vec& z,
                                  int k) {
   if (pr.pattern == 3) return trait_logprior(s.pt, z, log_nonempty_trait(s.pt));
+  if (pr.pattern == 4) return size_trait_logprior(s.w, s.th, z, log_esym(s.th));
   if (pr.pattern == 1) {
     return k * std::log(s.pi_omega) + (q - k) * std::log1p(-s.pi_omega) -
            log_nonempty(s.pi_omega, q);
@@ -462,6 +511,29 @@ arma::vec draw_prior_pattern_direct(const State& s, const Priors& pr, int q) {
   std::vector<int> pool(q);
   for (int i = 0; i < q; ++i) pool[i] = i;
   arma::vec z(q, arma::fill::zeros);
+  if (pr.pattern == 4) {
+    // Which k traits: trait by trait with one uniform each. With r traits
+    // still to choose from traits i..q-1, trait i is in with probability
+    // lambda_i e_{r-1}(lambda_{i+1..}) / e_r(lambda_{i..}).
+    const double tm = s.th.max();
+    arma::vec l = arma::exp(s.th - tm);
+    arma::mat E(q + 1, q + 1, arma::fill::zeros);  // E(i, r) = e_r(l_i..l_{q-1})
+    E(q, 0) = 1.0;
+    for (int i = q - 1; i >= 0; --i) {
+      E(i, 0) = 1.0;
+      for (int r = 1; r <= q - i; ++r) E(i, r) = E(i + 1, r) + l[i] * E(i + 1, r - 1);
+    }
+    arma::vec z(q, arma::fill::zeros);
+    int r = k;
+    for (int i = 0; i < q; ++i) {
+      const double pin = r == 0 ? 0.0 : l[i] * E(i + 1, r - 1) / E(i, r);
+      if (R::unif_rand() < pin) {
+        z[i] = 1.0;
+        --r;
+      }
+    }
+    return z;
+  }
   for (int i = 0; i < k; ++i) {
     int r = static_cast<int>(std::floor(R::unif_rand() * (q - i)));
     if (r > q - i - 1) r = q - i - 1;
@@ -851,6 +923,73 @@ void update_probit(const Data& d, State& s, const Priors& pr, int mode) {
   }
 }
 
+// Polya-Gamma PG(1, c) draws, by Devroye's method as in Polson, Scott and
+// Windle (2013, JASA 108:1339-1349), section 4: J*(1, |c|/2) / 4, from a
+// mixture of a truncated exponential (x > t) and a truncated inverse Gaussian
+// (x < t) proposal, accepted by the alternating series of the density.
+const double PG_T = 0.64;
+
+inline double pg_coef(int n, double x) {
+  const double k = n + 0.5;
+  if (x > PG_T) return M_PI * k * std::exp(-0.5 * k * k * M_PI * M_PI * x);
+  return std::pow(2.0 / (M_PI * x), 1.5) * M_PI * k * std::exp(-2.0 * k * k / x);
+}
+
+// P(X < t) for X ~ IG(mean 1/z, shape 1).
+inline double pg_pigauss(double z) {
+  const double rt = std::sqrt(1.0 / PG_T);
+  const double b = rt * (PG_T * z - 1.0);
+  const double a = -rt * (PG_T * z + 1.0);
+  return R::pnorm(b, 0.0, 1.0, 1, 0) + std::exp(2.0 * z + R::pnorm(a, 0.0, 1.0, 1, 1));
+}
+
+// IG(mean 1/z, shape 1) truncated to (0, t).
+inline double pg_rtigauss(double z) {
+  double x = PG_T + 1.0;
+  if (z < 1.0 / PG_T) {
+    double alpha = 0.0;
+    while (R::unif_rand() > alpha) {
+      double e1, e2;
+      do {
+        e1 = R::exp_rand();
+        e2 = R::exp_rand();
+      } while (e1 * e1 > 2.0 * e2 / PG_T);
+      x = PG_T / ((1.0 + PG_T * e1) * (1.0 + PG_T * e1));
+      alpha = std::exp(-0.5 * z * z * x);
+    }
+  } else {
+    const double mu = 1.0 / z;
+    while (x > PG_T) {
+      const double y0 = R::norm_rand();
+      const double y = y0 * y0;
+      x = mu + 0.5 * mu * mu * y - 0.5 * mu * std::sqrt(4.0 * mu * y + mu * mu * y * y);
+      if (R::unif_rand() > mu / (mu + x)) x = mu * mu / x;
+    }
+  }
+  return x;
+}
+
+double rpg1(double c) {
+  const double z = 0.5 * std::fabs(c);
+  const double K = M_PI * M_PI / 8.0 + 0.5 * z * z;
+  const double p = M_PI / (2.0 * K) * std::exp(-K * PG_T);
+  const double qq = 2.0 * std::exp(-z) * pg_pigauss(z);
+  while (true) {
+    const double x = R::unif_rand() < p / (p + qq) ? PG_T + R::exp_rand() / K : pg_rtigauss(z);
+    double sn = pg_coef(0, x);
+    const double y = R::unif_rand() * sn;
+    for (int n = 1;; ++n) {
+      if (n % 2 == 1) {
+        sn -= pg_coef(n, x);
+        if (y <= sn) return 0.25 * x;
+      } else {
+        sn += pg_coef(n, x);
+        if (y > sn) break;
+      }
+    }
+  }
+}
+
 // Section 4.9c: hyperparameters of the pattern prior from the patterns of the
 // included predictors (alpha_g gamma_j = 1) only.
 //   independent: pi_omega has density proportional to
@@ -863,6 +1002,47 @@ void update_probit(const Data& d, State& s, const Priors& pr, int mode) {
 //     R = sum_j R_j ~ NegBin(n_inc, 1 - prod_k (1 - pi_k)), and given R each
 //     pi_k ~ Beta(a + n1_k, b + n_inc - n1_k + R) independently. Both are exact
 //     Gibbs draws; five (R, pi) cycles per sweep, as they cost nothing.
+// size_trait (pattern = 4): theta_k given the patterns of the included
+// predictors. With e_r^(-i) the elementary symmetric polynomials of the other
+// weights, e_k(lambda) = lambda_i e_{k-1}^(-i) + e_k^(-i), so the likelihood
+// of theta_i is logistic: prod_j sigma(theta_i + c_j)^{z_ji} (1 - sigma)^{1 - z_ji}
+// with offsets c_j = log e_{k_j - 1}^(-i) - log e_{k_j}^(-i) (predictors with
+// k_j = q carry no information and are skipped). Polya-Gamma augmentation
+// makes it conjugate: omega_j ~ PG(1, theta_i + c_j), then
+// theta_i ~ N(V sum_j (z_ji - 1/2 - omega_j c_j), V), V = 1 / (1/tau^2 + sum_j omega_j).
+// The likelihood depends on theta only through its contrasts, and under the
+// iid N(0, tau^2) prior the mean is independent of them, so the mean is then
+// redrawn from N(0, tau^2 / q). Every step is an exact conditional draw.
+void update_trait_weights(const Data& d, State& s, const Priors& pr) {
+  const int q = d.q;
+  std::vector<int> inc;
+  std::vector<int> size;
+  for (int j = 0; j < d.p; ++j) {
+    if (s.alpha[d.group[j]] * s.gamma[j] == 0.0) continue;
+    const int k = static_cast<int>(arma::accu(s.omega.row(j)));
+    if (k > 0 && k < q) {
+      inc.push_back(j);
+      size.push_back(k);
+    }
+  }
+  const double prec0 = 1.0 / (pr.trait_sd * pr.trait_sd);
+  for (int i = 0; i < q; ++i) {
+    arma::vec others(q - 1);
+    for (int l = 0, m = 0; l < q; ++l) if (l != i) others[m++] = s.th[l];
+    const arma::vec le = log_esym(others);
+    double P = prec0, h = 0.0;
+    for (std::size_t a = 0; a < inc.size(); ++a) {
+      const int k = size[a];
+      const double c = le[k - 1] - le[k];
+      const double om = rpg1(s.th[i] + c);
+      P += om;
+      h += s.omega(inc[a], i) - 0.5 - om * c;
+    }
+    s.th[i] = h / P + R::norm_rand() / std::sqrt(P);
+  }
+  s.th += -arma::mean(s.th) + pr.trait_sd / std::sqrt(static_cast<double>(q)) * R::norm_rand();
+}
+
 void update_pattern_hyper(const Data& d, State& s, const Priors& pr) {
   const int q = d.q;
   if (pr.pattern == 3) {
@@ -912,6 +1092,7 @@ void update_pattern_hyper(const Data& d, State& s, const Priors& pr) {
     double mk = 0.0;
     for (int k = 0; k < q; ++k) mk += (k + 1) * s.w[k];
     s.pi_omega = mk / q;
+    if (pr.pattern == 4) update_trait_weights(d, s, pr);
   }
 }
 
@@ -937,7 +1118,7 @@ void redraw_excluded(const Data& d, State& s, const Priors& pr, const PatternCac
 // P(|z_j| = k | z_j != 0), k = 1..q, under the current pattern prior.
 arma::rowvec size_prob(const State& s, const Priors& pr, int q) {
   arma::rowvec out(q);
-  if (pr.pattern == 2) return s.w.t();
+  if (pr.pattern == 2 || pr.pattern == 4) return s.w.t();
   if (pr.pattern == 3) {
     // Poisson-binomial size distribution, truncated at zero.
     arma::vec f(q + 1, arma::fill::zeros);
@@ -1026,6 +1207,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
   arma::vec s2_out(n_keep), pa_out(n_keep), po_out(n_keep), ll_out(n_keep);
   arma::mat size_out(n_keep, d.q);
   arma::mat pt_out(pr.pattern == 3 ? n_keep : 0, d.q);
+  arma::mat tw_out(pr.pattern == 4 ? n_keep : 0, d.q);
   arma::vec lambda_out(n_keep);
   int kept = 0;
   for (int it = 1; it <= n_iter; ++it) {
@@ -1063,6 +1245,10 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
       po_out[kept] = s.pi_omega;
       size_out.row(kept) = size_prob(s, pr, d.q);
       if (pr.pattern == 3) pt_out.row(kept) = s.pt.t();
+      if (pr.pattern == 4) {
+        arma::vec l = arma::exp(s.th - s.th.max());
+        tw_out.row(kept) = (l / arma::accu(l)).t();
+      }
       lambda_out[kept] = s.lambda;
       ll_out[kept] = loglik(d, s);
       ++kept;
@@ -1082,6 +1268,7 @@ Rcpp::List mvbash_run_cpp(const Rcpp::List& data, const Rcpp::List& state,
     Rcpp::Named("loglik") = ll_out);
   if (store_b) draws["b"] = b_out;
   if (pr.pattern == 3) draws["pi_trait"] = pt_out;
+  if (pr.pattern == 4) draws["trait_weight"] = tw_out;
   return Rcpp::List::create(Rcpp::Named("draws") = draws,
                             Rcpp::Named("state") = write_state(s));
 }
@@ -1117,5 +1304,13 @@ arma::vec pattern_lml_cpp(const Rcpp::List& data, const Rcpp::List& state, int j
   arma::vec Omr = s.Omega * r;
   arma::vec out(pc.K - 1);
   for (int m = 1; m < pc.K; ++m) out[m - 1] = pattern_lml(pc, m, Omr, d.dXtX[j]);
+  return out;
+}
+
+// Polya-Gamma PG(1, c) draws, exported for the tests.
+// [[Rcpp::export]]
+Rcpp::NumericVector rpg_cpp(int n, double c) {
+  Rcpp::NumericVector out(n);
+  for (int i = 0; i < n; ++i) out[i] = rpg1(c);
   return out;
 }

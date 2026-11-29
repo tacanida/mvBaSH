@@ -65,6 +65,31 @@
     * −8 points when subset sizes are uniform on 1..q, because the prior
       shrinks all-trait loci towards smaller subsets.
   * Predictor-level selection was unchanged. `"size"` stays the default.
+* **Size × trait-weight pattern prior (`mvbash_priors(pattern = "size_trait")`).**
+  * p(M) = w_|M| ∏_{k∈M} λ_k / e_|M|(λ): the size comes from the `"size"`
+    Dirichlet weights, and which traits from weights λ_k = exp(θ_k), with
+    θ_k ~ N(0, `trait_sd`²), default 2. Equal weights give `"size"`.
+  * Only the relative weights are identified. They are stored as λ_k / Σλ in
+    `fit$draws$trait_weight`, and the traces, summaries and `bayes_factor`
+    rule use them.
+  * θ has exact Gibbs updates by Pólya–Gamma augmentation, with a built-in
+    PG(1, c) sampler (Devroye's method). Its unidentified mean is redrawn
+    from its prior. There is no MH step and no tuning
+    (`docs/derivations.md` §4.9c).
+  * In simulations (`legacy/sim/benchmark_size_trait.md`), exact subset
+    recovery against `"size"` was:
+    * +6 to +11 points when traits differ in how often they are hit;
+    * +3 when sizes are uniform but traits are skewed;
+    * about −2 with equal rates or uniform sizes.
+  * It tied `"trait"` pooled. It lost 4 points to `"trait"` in `"trait"`'s
+    own design and won 7 where `"trait"` fails.
+  * The default `trait_sd = 2` gave 97% coverage of the true weights, against
+    65% with 1. Its exact recovery was 0.6 points higher pooled: 2–3 points
+    higher where traits differ and 3 points lower with equal rates. The
+    numbers above are for `trait_sd = 1`. With 2, the gain over `"size"` is
+    +4.1 (SE 0.6) pooled: +14.0 with a dominant trait, +7.8 with skewed
+    rates and +5.6 with uniform sizes and skewed traits, against −2.5 with
+    uniform sizes and −4.5 with equal rates.
 * **Slab options (`mvbash_priors(slab = )`).** The effect prior is
   b ~ N(0, s²U):
   * `"sigma"` (default): U = Σ, the paper.

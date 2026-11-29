@@ -273,11 +273,16 @@ print.mvbash <- function(x, ...) {
   pat <- fit_pattern(x)
   cat(sprintf("  posterior mean model size %.1f, s2 %.3g, pi_alpha %.3f, %s %.3f\n",
               mean(apply(d$B != 0, 3, sum)), mean(d$s2), mean(d$pi_alpha),
-              switch(pat, size = "mean trait share", trait = "mean trait rate", "pi_omega"),
+              switch(pat, size = , size_trait = "mean trait share", trait = "mean trait rate",
+                     "pi_omega"),
               mean(d$pi_omega)))
   if (pat != "paper") {
     cat(sprintf("  pattern prior \"%s\"; P(size = 1..q | included):", pat),
         sprintf("%.2f", colMeans(d$size_prob)), "\n")
+  }
+  if (pat == "size_trait") {
+    cat("  relative trait weights:", paste(sprintf("%s %.2f", x$trait_names,
+                                                   colMeans(d$trait_weight)), collapse = ", "), "\n")
   }
   if (pat == "trait") {
     cat("  trait rates:", paste(sprintf("%s %.2f", x$trait_names, colMeans(d$pi_trait)),
@@ -299,7 +304,9 @@ print.mvbash <- function(x, ...) {
 #' summaries. The hyperparameters follow the fitted model: for
 #' `pattern = "size"` the table gives the size weights `w[k]` and the mean
 #' trait share (`trait_share`) instead of \eqn{\pi^{(\omega)}}, for
-#' `pattern = "trait"` the trait rates `pi[trait]` and their mean, and for
+#' `pattern = "trait"` the trait rates `pi[trait]` and their mean, for
+#' `pattern = "size_trait"` the size weights and the relative trait weights
+#' `weight[trait]`, and for
 #' `slab = "mix"` it includes \eqn{\lambda}. Use [best_subset()] for the most
 #' probable trait subset of each selected predictor, or the permutation method
 #' of the paper.

@@ -142,7 +142,8 @@ subset_pip <- function(fit, predictors = NULL, alpha = 0.05,
 #' * `"bayes_factor"`: the pattern with the largest posterior-to-prior odds,
 #'   the prior being the fit's pattern prior given inclusion, averaged over
 #'   the draws (`fit$draws$size_prob`, or `fit$draws$pi_trait` for
-#'   `pattern = "trait"`; for the paper's model, independent
+#'   `pattern = "trait"`, or both `size_prob` and `trait_weight` for
+#'   `pattern = "size_trait"`; for the paper's model, independent
 #'   \eqn{Ber(\pi^{(\omega)})} indicators). It corrects the mode for the
 #'   prior's preference for small or large subsets.
 #' * `"median"`: the traits with \eqn{P(\beta_{gj,k} \ne 0 \mid \beta_{gj} \ne 0)
@@ -229,7 +230,15 @@ best_subset <- function(fit, alpha = 0.05, predictors = NULL,
         po <- mean(fit$draws$pi_omega)  # fits from version 2.0
         stats::dbinom(seq_len(q), q, po)
       }
-      prior <- if (!is.null(fit$draws$pi_trait)) {
+      prior <- if (!is.null(fit$draws$trait_weight)) {
+        # Size x trait weights: average w_k prod lambda / e_k(lambda) over the draws.
+        bits <- outer(seq_len(2^q - 1), seq_len(q), function(m, k) bitwAnd(m, 2^(k - 1)) > 0) * 1
+        tw <- fit$draws$trait_weight
+        w <- fit$draws$size_prob
+        colMeans(t(vapply(seq_len(nrow(tw)), function(s) {
+          exp(ref_pattern_logprior(4, NA, w[s, ], q, th = log(tw[s, ])))
+        }, numeric(2^q - 1))))
+      } else if (!is.null(fit$draws$pi_trait)) {
         # Trait rates: average p(M | z != 0) over the draws.
         bits <- outer(seq_len(2^q - 1), seq_len(q), function(m, k) bitwAnd(m, 2^(k - 1)) > 0) * 1
         pt <- fit$draws$pi_trait
