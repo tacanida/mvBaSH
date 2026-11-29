@@ -68,7 +68,7 @@
 * **Size × trait-weight pattern prior (`mvbash_priors(pattern = "size_trait")`).**
   * p(M) = w_|M| ∏_{k∈M} λ_k / e_|M|(λ): the size comes from the `"size"`
     Dirichlet weights, and which traits from weights λ_k = exp(θ_k), with
-    θ_k ~ N(0, `trait_sd`²). Equal weights give `"size"`.
+    θ_k ~ N(0, `trait_sd`²), default 2. Equal weights give `"size"`.
   * Only the relative weights are identified. They are stored as λ_k / Σλ in
     `fit$draws$trait_weight`, and the traces, summaries and `bayes_factor`
     rule use them.
@@ -83,8 +83,13 @@
     * about −2 with equal rates or uniform sizes.
   * It tied `"trait"` pooled. It lost 4 points to `"trait"` in `"trait"`'s
     own design and won 7 where `"trait"` fails.
-  * With `trait_sd = 1`, the weight intervals covered the truth 65% of the
-    time; `trait_sd = 2` gave 97%.
+  * The default `trait_sd = 2` gave 97% coverage of the true weights, against
+    65% with 1. Its exact recovery was 0.6 points higher pooled: 2–3 points
+    higher where traits differ and 3 points lower with equal rates. The
+    numbers above are for `trait_sd = 1`. With 2, the gain over `"size"` is
+    +4.1 (SE 0.6) pooled: +14.0 with a dominant trait, +7.8 with skewed
+    rates and +5.6 with uniform sizes and skewed traits, against −2.5 with
+    uniform sizes and −4.5 with equal rates.
 * **Slab options (`mvbash_priors(slab = )`).** The effect prior is
   b ~ N(0, s²U):
   * `"sigma"` (default): U = Σ, the paper.

@@ -151,7 +151,7 @@ Priors read_priors(const Rcpp::List& L) {
     pr.lambda_grid = Rcpp::as<arma::vec>(L["lambda_grid"]);
   }
   pr.size_conc = L.containsElementNamed("size_conc") ? Rcpp::as<double>(L["size_conc"]) : 1.0;
-  pr.trait_sd = L.containsElementNamed("trait_sd") ? Rcpp::as<double>(L["trait_sd"]) : 1.0;
+  pr.trait_sd = L.containsElementNamed("trait_sd") ? Rcpp::as<double>(L["trait_sd"]) : 2.0;
   return pr;
 }
 

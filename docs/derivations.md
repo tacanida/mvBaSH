@@ -111,7 +111,7 @@ $\omega_{j\cdot}=0$ whenever $\gamma_j=0$. The pattern prior given inclusion is
 * **size_trait:** the size from **size**, and which traits from trait weights:
   $$p(M)=w_{|M|}\,\frac{\prod_{k\in M}\lambda_k}{e_{|M|}(\lambda)},\qquad
   \lambda_k=e^{\theta_k},\quad\theta_k\overset{iid}\sim N(0,\tau^2),$$
-  with $w\sim Dirichlet(c,\dots,c)$ as for **size**, $\tau$ = `trait_sd`, and
+  with $w\sim Dirichlet(c,\dots,c)$ as for **size**, $\tau$ = `trait_sd` (default 2), and
   $e_m(\lambda)=\sum_{|S|=m}\prod_{k\in S}\lambda_k$ the elementary symmetric
   polynomial. Given its size $m$, a pattern is a product of
   Bernoulli($\lambda_k/(1+\lambda_k)$) draws conditioned to have $m$ traits
@@ -783,20 +783,6 @@ size of 42 and a largest non-causal PIP of 0.85, against 16 and 0.38 under
 the default. The paper's remedy is Monte Carlo
 EM for $\nu$ in $IG(1,\nu)$: $\nu^{(m)}=1/E_{\nu^{(m-1)}}[s^{-2}\mid Y]$
 (`mcem_nu()`).
-
-**Alternatives explored and rejected (Nov 2026).**
-`legacy/sim/benchmark_s2_grid.md` compares the default with these options,
-on six designs that include heavy-tailed effect sizes, 30 datasets each:
-* **MCEM:** it pushed $s^2$ down and inflated the model size.
-* **A fixed $s^2$:** it only traded power against false positives. The
-  default behaved like a fixed $ns^2\approx25$.
-* **A per-predictor scale mixture on a fixed grid** (ash/mashr style, exact
-  Gibbs). It gained 2 points of power and 3 of exact-subset recovery over
-  all causal SNPs. The largest non-causal PIP rose from 0.21 to 0.36 and the
-  run time by 27%.
-
-None was included. The grid code is kept, unmerged, in
-`legacy/sim/scale_grid.patch`.
 
 ## 8. Posterior inference
 

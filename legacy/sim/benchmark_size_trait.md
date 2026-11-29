@@ -31,7 +31,9 @@ The first four designs use the same datasets as `benchmark_trait_rates.md`.
    `"size"`. The cause is the default `trait_sd = 1`, which shrinks the
    weights hard. A true weight of 0.82 is estimated at 0.43 with 15 causal
    SNPs.
-4. **`trait_sd = 1` is too tight for these designs; 2 is better calibrated.**
+4. **`trait_sd = 1` is too tight for these designs; 2 is better calibrated,
+   and 2 is now the default.** Findings 1–3 and tables 1–9 use 1 (model
+   `size_trait`); table 10 has `size_trait_sd2`.
    * The 95% intervals of the weights cover the truth 65% of the time with
      `trait_sd = 1`, and 0% in the dominant design, whose true weight ratio
      of about 170 is far outside the prior.
@@ -41,6 +43,20 @@ The first four designs use the same datasets as `benchmark_trait_rates.md`.
    * `trait_sd = 0.5` is worse everywhere except equal rates (pooled −1.6).
    * The designs here are deliberately extreme. With milder real trait
      differences the gap between 1 and 2 would shrink.
+   * With `trait_sd = 2`, the paired differences in exact recovery (SE in
+     brackets) are:
+
+     | design | vs `"size"` | vs `"trait"` |
+     |---|---|---|
+     | one dominant trait | +14.0 (1.3) | +0.9 (0.8) |
+     | skewed rates | +7.8 (1.3) | −2.5 (1.0) |
+     | uniform sizes, skewed traits | +5.6 (1.3) | +4.3 (1.5) |
+     | uniform sizes | −2.5 (1.1) | +5.9 (1.4) |
+     | equal rates | −4.5 (1.0) | −4.3 (1.0) |
+     | pooled | +4.1 (0.6) | |
+
+     Its worst case against `"size"` is equal rates, where the looser prior
+     lets the weights chase noise.
 5. **Predictor-level selection is unchanged:** AUC 0.932 vs 0.929, power
    0.588 vs 0.584, FDP 0.022 vs 0.022. Cell-level AUC is 0.940 vs 0.932.
    Single-trait SNPs are recovered best by `"size_trait"` (0.75, against

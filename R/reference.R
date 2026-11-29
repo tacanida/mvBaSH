@@ -523,7 +523,7 @@ ref_sweep <- function(X, Y, AMAT, group0, st, pr, sampler = c("collapsed", "cond
       if (pattern == 4) {
         # Trait weights by Polya-Gamma augmentation (section 4.9c). The
         # offsets use brute-force elementary symmetric polynomials.
-        tau <- if (is.null(pr$trait_sd)) 1 else pr$trait_sd
+        tau <- if (is.null(pr$trait_sd)) 2 else pr$trait_sd
         sz <- rowSums(omega[inc, , drop = FALSE])
         use <- inc[sz > 0 & sz < q]
         es <- function(v, r) if (r == 0) 1 else if (r > length(v)) 0 else

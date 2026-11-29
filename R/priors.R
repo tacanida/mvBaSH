@@ -55,9 +55,12 @@
 #' gained 3 to 11 points of exact subset recovery over `"size"` when traits
 #' differ in how often they are hit. It lost about 2 points when they do not.
 #' `"trait"` gained more when the truth is its own model, but lost 8 points
-#' when subset sizes are uniform. With `trait_sd = 1` the weights are shrunk
-#' strongly and their intervals under-cover; `trait_sd = 2` was better
-#' calibrated (97% coverage) at a cost of 3 points with equal rates.
+#' when subset sizes are uniform. The default `trait_sd = 2` was chosen
+#' there. With `trait_sd = 1` the weights were shrunk strongly and their 95%
+#' intervals covered the truth 65% of the time, against 97% with 2. Exact
+#' recovery was 2 to 3 points better with 2 when traits differ and 3 points
+#' worse with equal rates. Against `"size"`, the default gained 6 to 14
+#' points when traits differ and lost 2.5 to 4.5 when they do not.
 #'
 #' `"trait"` gained 10 to 13 points of exact subset recovery over `"size"`
 #' in simulations where the traits differ in how often they are hit
@@ -135,7 +138,9 @@
 #'   weights (`pattern = "size"` and `"size_trait"`).
 #' @param trait_sd Prior standard deviation \eqn{\tau} of the log trait
 #'   weights (`pattern = "size_trait"` only). Two traits' weights then differ
-#'   a priori by a factor of \eqn{e^{\pm 1.96 \sqrt{2} \tau}} (95%).
+#'   a priori by a factor of up to \eqn{e^{1.96 \sqrt{2} \tau}} (95%), about
+#'   250 for the default \eqn{\tau = 2}. Use a smaller value if the traits
+#'   are expected to be hit about equally often.
 #' @param d_mean,d_var Prior means and variances of the probit coefficients
 #'   \eqn{(d_0, d_1)}. The paper sets the mean of \eqn{d_1} (\eqn{\mu_d}) to 0
 #'   in the real-data analysis; a positive value up-weights annotated
@@ -152,7 +157,7 @@
 mvbash_priors <- function(s2 = c(1, 0.1), pi_alpha = c(1, 1), pi_omega = c(1, 1),
                           d_mean = c(0, 0), d_var = c(5, 5), Sigma_df = NULL,
                           Sigma_scale = NULL, pattern = c("size", "paper", "independent", "trait", "size_trait"),
-                          size_conc = 1, slab = c("sigma", "diag", "mix"), trait_sd = 1) {
+                          size_conc = 1, slab = c("sigma", "diag", "mix"), trait_sd = 2) {
   slab <- match.arg(slab)
   pattern_explicit <- !missing(pattern)
   pattern <- match.arg(pattern)
@@ -238,7 +243,7 @@ resolve_priors <- function(priors, q, r) {
        d_var = as.numeric(priors$d_var[seq_len(r)]), Sigma_df = as.numeric(df),
        Sigma_scale = unname(as.matrix(Psi)), pattern = pattern_code(priors),
        size_conc = if (is.null(priors$size_conc)) 1 else as.numeric(priors$size_conc),
-       trait_sd = if (is.null(priors$trait_sd)) 1 else as.numeric(priors$trait_sd),
+       trait_sd = if (is.null(priors$trait_sd)) 2 else as.numeric(priors$trait_sd),
        slab = slab_code(priors))
 }
 

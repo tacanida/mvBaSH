@@ -52,7 +52,9 @@ weights (\code{pattern = "size"} and \code{"size_trait"}).}
 
 \item{trait_sd}{Prior standard deviation \eqn{\tau} of the log trait
 weights (\code{pattern = "size_trait"} only). Two traits' weights then differ
-a priori by a factor of \eqn{e^{\pm 1.96 \sqrt{2} \tau}} (95\%).}
+a priori by a factor of up to \eqn{e^{1.96 \sqrt{2} \tau}} (95\%), about
+250 for the default \eqn{\tau = 2}. Use a smaller value if the traits
+are expected to be hit about equally often.}
 }
 \value{
 A list of class \code{mvbash_priors}.
@@ -116,9 +118,12 @@ In simulations (\code{legacy/sim/benchmark_size_trait.md}), \code{"size_trait"}
 gained 3 to 11 points of exact subset recovery over \code{"size"} when traits
 differ in how often they are hit. It lost about 2 points when they do not.
 \code{"trait"} gained more when the truth is its own model, but lost 8 points
-when subset sizes are uniform. With \code{trait_sd = 1} the weights are shrunk
-strongly and their intervals under-cover; \code{trait_sd = 2} was better
-calibrated (97\% coverage) at a cost of 3 points with equal rates.
+when subset sizes are uniform. The default \code{trait_sd = 2} was chosen
+there. With \code{trait_sd = 1} the weights were shrunk strongly and their 95\%
+intervals covered the truth 65\% of the time, against 97\% with 2. Exact
+recovery was 2 to 3 points better with 2 when traits differ and 3 points
+worse with equal rates. Against \code{"size"}, the default gained 6 to 14
+points when traits differ and lost 2.5 to 4.5 when they do not.
 
 \code{"trait"} gained 10 to 13 points of exact subset recovery over \code{"size"}
 in simulations where the traits differ in how often they are hit
